@@ -2,7 +2,8 @@
 
 Digitize a printed paint-by-numbers canvas into an interactive web coloring page.
 
-> **Status:** Planning complete. No implementation yet.
+> **Status:** M0 spike implemented. See `services/worker/README.md` for how to run it
+> and `artifacts/m0_report.md` for the latest metrics.
 
 ## Overview
 
@@ -210,7 +211,7 @@ GET    /v1/templates/{id}/export.png
 
 | Milestone | Scope |
 |---|---|
-| **M0 spike (3 days)** | Rectification + segmentation + token clustering on 10 canvases; measure purity; confirm PaddleOCR is sufficient as a labeling aid |
+| **M0 spike (done)** | Rectification + segmentation + token clustering on 10 synthetic canvases; 10/10 quads, 88/88 regions, 100% cluster purity on labelled tokens; RapidOCR used as the PaddleOCR-compatible backend (Python 3.14 has no PaddleOCR wheel) |
 | **M1 (weeks 1–2)** | Scan vertical slice: upload, async worker, cluster review, palette mapping, template creation |
 | **M2 (weeks 2–3)** | Coloring canvas: raster fills, hit-testing, fill-all, progress, autosave |
 | **M3 (week 3–4)** | Golden-set tuning, capture guidance, PWA polish, error handling |

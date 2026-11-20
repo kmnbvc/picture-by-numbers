@@ -1,0 +1,49 @@
+"""End-to-end spike pipeline for one sample."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+
+from .ocr import DigitOCR
+from .rectify import detect_canvas_quad, rectify
+from .recognize import recognize
+from .segment import segment
+
+
+def run_sample(
+    gt_path: str | Path,
+    ocr: DigitOCR,
+    quad_mode: str = "auto",
+) -> dict[str, Any]:
+    gt_path = Path(gt_path)
+    gt = json.loads(gt_path.read_text(encoding="utf-8"))
+    photo = cv2.imread(str(gt_path.with_suffix(".jpg")), cv2.IMREAD_GRAYSCALE)
+    if photo is None:
+        raise FileNotFoundError(gt_path.with_suffix(".jpg"))
+
+    detected_quad = detect_canvas_quad(photo)
+    gt_quad = np.asarray(gt["photo_quad"], dtype=np.float32)
+    if quad_mode == "gt":
+        chosen = gt_quad
+    elif quad_mode == "detect":
+        if detected_quad is None:
+            raise ValueError(f"no quad detected for {gt['id']}")
+        chosen = detected_quad
+    else:
+        chosen = detected_quad if detected_quad is not None else gt_quad
+
+    canonical = gt["canonical"]
+    size = (int(canonical["width"]), int(canonical["height"]))
+    rect = rectify(photo, size=size, quad=chosen)
+    rect["detected_quad"] = detected_quad
+    rect["quad_detected"] = detected_quad is not None
+    rect["used_quad"] = chosen
+
+    segmentation = segment(rect["image"])
+    recognition = recognize(rect["image"], segmentation, k=gt["k"], ocr=ocr)
+    return {"gt": gt, "rectification": rect, "segmentation": segmentation, "recognition": recognition}
