@@ -88,7 +88,7 @@ filled by tapping.
 |---|---|
 | Frontend | Next.js 15 + TypeScript, Tailwind + shadcn/ui, Konva, TanStack Query, `getUserMedia` |
 | API | FastAPI + Pydantic v2 + SQLAlchemy 2 + Alembic |
-| Worker | Python 3.12, OpenCV headless, scikit-image, NumPy, Shapely, scikit-learn, PaddleOCR, ONNX Runtime |
+| Worker | Python 3.12.x (pinned), OpenCV headless, scikit-image, NumPy, Shapely, scikit-learn, PaddleOCR, ONNX Runtime |
 | Database | PostgreSQL 16 (JSONB, `SKIP LOCKED` job queue) |
 | Storage | Docker volume for MVP → S3/R2 later |
 | Infra | Docker Compose (Caddy + web + api + worker + postgres) on 2 vCPU / 4 GB |
@@ -211,7 +211,7 @@ GET    /v1/templates/{id}/export.png
 
 | Milestone | Scope |
 |---|---|
-| **M0 spike (done)** | Rectification + segmentation + token clustering on 10 synthetic canvases; 10/10 quads, 88/88 regions, 100% cluster purity on labelled tokens; RapidOCR used as the PaddleOCR-compatible backend (Python 3.14 has no PaddleOCR wheel) |
+| **M0 spike (done)** | Rectification + segmentation + token clustering on 10 synthetic canvases; 10/10 quads, 88/88 regions, 100% cluster purity on labelled tokens. PaddleOCR 3.7 is now the default backend on the pinned Python 3.12 runtime; RapidOCR is retained as an optional A/B backend. |
 | **M1 (weeks 1–2)** | Scan vertical slice: upload, async worker, cluster review, palette mapping, template creation |
 | **M2 (weeks 2–3)** | Coloring canvas: raster fills, hit-testing, fill-all, progress, autosave |
 | **M3 (week 3–4)** | Golden-set tuning, capture guidance, PWA polish, error handling |

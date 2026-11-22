@@ -2,20 +2,22 @@
 name = "picture-by-numbers-spike"
 version = "0.1.0"
 description = "M0 spike: rectification, segmentation and digit clustering for paint-by-numbers canvases"
-requires-python = ">=3.11"
+requires-python = ">=3.12,<3.13"
 dependencies = [
-  "numpy>=2.0",
-  "opencv-python-headless>=4.10",
+  "numpy>=2.0,<2.4",
+  "opencv-contrib-python==4.10.0.84",
   "scipy>=1.13",
   "scikit-image>=0.24",
   "scikit-learn>=1.5",
   "shapely>=2.0",
   "pillow>=10.0",
-  "rapidocr-onnxruntime>=1.2.3",
+  "paddleocr>=3.7,<4",
+  "onnxruntime>=1.17",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+ab = ["rapidocr-onnxruntime>=1.2.3"]
 
 [project.scripts]
 pbs-spike = "pbs_spike.cli:main"

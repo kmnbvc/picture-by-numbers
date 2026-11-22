@@ -6,10 +6,20 @@ measure accuracy against synthetic ground truth.
 
 ## Setup
 
-Python 3.11+ (tested on 3.14). Install into a virtualenv or user site:
+Python 3.12.x is required (pinned by `.python-version` and `requires-python`).
+Use a 3.12 interpreter to install into a virtualenv or user site:
 
 ```bash
-python3 -m pip install -e '.[dev]'
+python3.12 -m pip install -e '.[dev]'
+```
+
+The default backend is PaddleOCR 3.7 running on ONNX Runtime. `opencv-contrib-python`
+is pinned to `4.10.0.84` because `paddlex[ocr-core]` requires that exact version, and
+NumPy is capped at `<2.4` for the same reason. For RapidOCR A/B comparisons, install
+the optional extra:
+
+```bash
+python3.12 -m pip install -e '.[dev,ab]'
 ```
 
 ## Run
@@ -43,7 +53,7 @@ Outputs:
 | `rectify.py` | multi-threshold canvas corner detection, perspective warp, illumination normalization |
 | `segment.py` | Sauvola binarization, line/digit component split, region polygons, RGB-encoded label raster |
 | `recognize.py` | token grouping, 32×32 crop normalization, shape clustering, OCR label assignment |
-| `ocr.py` | pluggable OCR backend (RapidOCR here; PaddleOCR-compatible interface) |
+| `ocr.py` | pluggable OCR backend (PaddleOCR default; optional RapidOCR for A/B) |
 | `evaluate.py` | geometry, segmentation, token, cluster and region-number metrics |
 | `visualize.py` | annotated overlays for eyeballing failures |
 | `pipeline.py` / `cli.py` | end-to-end runner and command line |
@@ -61,6 +71,13 @@ Outputs:
 | OCR accuracy on labelled clusters | 1.000 |
 | Auto label coverage | 0.563 |
 | Region number accuracy (labelled regions) | 1.000 |
+
+### PaddleOCR A/B check
+
+A scratch A/B run with PaddleOCR 3.7 on the ONNX engine and crop fallback disabled
+raised auto label coverage from 0.563 to 0.990 while keeping OCR cluster accuracy at
+1.000. It took ~407 s for 10 canvases versus ~161 s for RapidOCR, so latency remains
+the main tuning target.
 
 Key takeaways:
 
@@ -82,8 +99,11 @@ Key takeaways:
 - Canvases are synthetic and rendered with the same PIL/font pipeline. Real kits
   (different fonts, ink, canvas texture, glare, wrinkles, partially painted areas)
   are not covered — this spike answers "is the approach viable?", not "is it done?".
-- PaddleOCR has no Python 3.14 wheel in this environment, so `rapidocr_onnxruntime`
-  is used behind the same `DigitOCR` interface. Swap the backend in M1.
+- M0 originally ran on Python 3.14, where PaddleOCR wheels were unavailable, so
+  `rapidocr_onnxruntime` was used behind the same `DigitOCR` interface. The worker
+  now pins Python 3.12 and uses PaddleOCR with the ONNX Runtime engine; the
+  `paddle_static` engine is avoided because PaddlePaddle wheels require AVX support
+  this host does not have. RapidOCR remains available via the `ab` extra.
 - Token grouping uses a fixed DBSCAN epsilon tuned for the synthetic font size.
 - `--quad-mode gt` exists only for diagnosis; the reported run uses detected quads.
 

@@ -85,7 +85,11 @@ def main() -> None:
     run = sub.add_parser("run", help="run rectify/segment/cluster and write a report")
     run.add_argument("--data", default="data/synthetic")
     run.add_argument("--out", default="artifacts")
-    run.add_argument("--ocr", default="auto", choices=["auto", "rapidocr", "none"])
+    run.add_argument(
+        "--ocr",
+        default="auto",
+        choices=["auto", "paddleocr", "rapidocr", "none"],
+    )
     run.add_argument("--quad-mode", default="auto", choices=["auto", "gt", "detect"])
     run.add_argument("--no-viz", action="store_true")
     run.set_defaults(func=_run)
