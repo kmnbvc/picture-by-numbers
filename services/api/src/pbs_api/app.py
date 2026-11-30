@@ -1,0 +1,319 @@
+"""FastAPI app for the M1 scan vertical slice."""
+
+from __future__ import annotations
+
+import os
+import threading
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import service
+from .config import Settings
+from .db import Database
+from .palettes import PRESETS
+from .schemas import LabelPatch, PaletteRequest, ProjectCreate
+from .storage import ALLOWED_SUFFIXES, Storage
+from .worker import ScanWorker
+
+WEB_DIR = Path(__file__).resolve().parent / "web"
+
+
+def _db(request: Request) -> Database:
+    return request.app.state.db
+
+
+def _storage(request: Request) -> Storage:
+    return request.app.state.storage
+
+
+def _file(storage: Storage, key: str | None, media_type: str) -> FileResponse:
+    if not key:
+        raise HTTPException(status_code=404, detail="artifact not available")
+    path = storage.path(key)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="artifact not found")
+    return FileResponse(path, media_type=media_type)
+
+
+def _scan_urls(scan_id: int) -> dict[str, str]:
+    return {
+        "detail": f"/v1/scans/{scan_id}",
+        "rectified": f"/v1/scans/{scan_id}/rectified.png",
+    }
+
+
+def _decorate_cluster(scan_id: int, cluster: dict) -> dict:
+    cluster["medoid_url"] = f"/v1/scans/{scan_id}/clusters/{cluster['id']}/crop.png"
+    for token in cluster["tokens"]:
+        token["crop_url"] = f"/v1/scans/{scan_id}/tokens/{token['id']}/crop.png"
+    return cluster
+
+
+def _decorate_template(template: dict) -> dict:
+    tid = template["id"]
+    template["urls"] = {
+        "label": f"/v1/templates/{tid}/label.png",
+        "outline": f"/v1/templates/{tid}/outline.png",
+        "export": f"/v1/templates/{tid}/export.png",
+    }
+    return template
+
+
+def create_app(settings: Settings | None = None, start_worker: bool | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    database = Database(settings.db_path)
+    storage = Storage(settings.storage_root)
+    worker = ScanWorker(
+        database, storage, settings.ocr_backend, settings.poll_interval
+    )
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        stop: threading.Event | None = None
+        thread: threading.Thread | None = None
+        should_start = settings.worker_enabled if start_worker is None else start_worker
+        if should_start:
+            stop = threading.Event()
+            thread = threading.Thread(
+                target=worker.run_forever, args=(stop,), daemon=True, name="pbs-worker"
+            )
+            thread.start()
+        try:
+            yield
+        finally:
+            if stop is not None and thread is not None:
+                stop.set()
+                thread.join(timeout=3)
+
+    app = FastAPI(
+        title="Picture by Numbers — M1 scan slice",
+        version="0.1.0",
+        description="Upload a canvas photo, review number clusters, map a palette, finalize a template.",
+        lifespan=lifespan,
+    )
+    app.state.settings = settings
+    app.state.db = database
+    app.state.storage = storage
+    app.state.worker = worker
+
+    @app.exception_handler(service.NotFoundError)
+    async def not_found(_: Request, exc: service.NotFoundError):
+        return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+    @app.exception_handler(service.StateError)
+    async def bad_state(_: Request, exc: service.StateError):
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+    # --- health / UI -------------------------------------------------------
+
+    @app.get("/healthz")
+    def healthz() -> dict:
+        return {"ok": True}
+
+    @app.get("/", include_in_schema=False)
+    def index() -> FileResponse:
+        return FileResponse(WEB_DIR / "index.html")
+
+    # --- projects and uploads ---------------------------------------------
+
+    @app.get("/v1/palettes")
+    def palettes() -> list[dict]:
+        return PRESETS
+
+    @app.post("/v1/projects", status_code=201)
+    def create_project(body: ProjectCreate, request: Request) -> dict:
+        with _db(request).connect() as conn:
+            return service.create_project(conn, body.title)
+
+    @app.get("/v1/projects")
+    def projects(request: Request) -> list[dict]:
+        with _db(request).connect() as conn:
+            return service.list_projects(conn)
+
+    @app.get("/v1/projects/{project_id}")
+    def project(project_id: int, request: Request) -> dict:
+        with _db(request).connect() as conn:
+            return service.get_project(conn, project_id) | {
+                "scans": service.list_scans(conn, project_id)
+            }
+
+    @app.post("/v1/projects/{project_id}/scans", status_code=202)
+    async def upload_scan(
+        project_id: int, request: Request, file: UploadFile = File(...)
+    ) -> dict:
+        suffix = Path(file.filename or "").suffix.lower()
+        if suffix not in ALLOWED_SUFFIXES:
+            raise HTTPException(status_code=415, detail=f"unsupported file type: {suffix}")
+        limit = request.app.state.settings.max_upload_bytes
+        data = await file.read(limit + 1)
+        if len(data) > limit:
+            raise HTTPException(status_code=413, detail="upload exceeds size limit")
+        if not data:
+            raise HTTPException(status_code=422, detail="empty upload")
+        with _db(request).connect() as conn:
+            scan = service.create_scan(conn, project_id, file.filename or "source.jpg")
+            _storage(request).write(scan["source_key"], data)
+        return scan
+
+    @app.get("/v1/scans/{scan_id}")
+    def scan_status(scan_id: int, request: Request) -> dict:
+        with _db(request).connect() as conn:
+            scan = service.get_scan(conn, scan_id)
+            job = conn.execute(
+                "SELECT status, attempts, error FROM jobs WHERE ref_id = ? ORDER BY id DESC LIMIT 1",
+                (scan_id,),
+            ).fetchone()
+            result = scan | {
+                "urls": _scan_urls(scan_id),
+                "job": dict(job) if job else None,
+                "regions_total": conn.execute(
+                    "SELECT COUNT(*) AS n FROM regions WHERE scan_id = ?", (scan_id,)
+                ).fetchone()["n"],
+                "regions_needs_review": service.count_needs_review(conn, scan_id),
+            }
+        return result
+
+    @app.get("/v1/scans/{scan_id}/rectified.png")
+    def rectified(scan_id: int, request: Request) -> FileResponse:
+        with _db(request).connect() as conn:
+            scan = service.get_scan(conn, scan_id)
+        return _file(_storage(request), scan["rectified_key"], "image/png")
+
+    # --- cluster / token review -------------------------------------------
+
+    @app.get("/v1/scans/{scan_id}/clusters")
+    def clusters(scan_id: int, request: Request) -> dict:
+        with _db(request).connect() as conn:
+            service.get_scan(conn, scan_id)
+            items = [_decorate_cluster(scan_id, c) for c in service.list_clusters(conn, scan_id)]
+        return {"clusters": items}
+
+    @app.get("/v1/scans/{scan_id}/clusters/{cluster_id}/crop.png")
+    def cluster_crop(scan_id: int, cluster_id: int, request: Request) -> FileResponse:
+        with _db(request).connect() as conn:
+            cluster = service._get_cluster(conn, scan_id, cluster_id)
+        return _file(_storage(request), cluster["medoid_key"], "image/png")
+
+    @app.patch("/v1/scans/{scan_id}/clusters/{cluster_id}")
+    def relabel_cluster(
+        scan_id: int, cluster_id: int, body: LabelPatch, request: Request
+    ) -> dict:
+        with _db(request).connect() as conn:
+            cluster = service.set_cluster_label(conn, scan_id, cluster_id, body.label)
+        return _decorate_cluster(scan_id, cluster)
+
+    @app.get("/v1/scans/{scan_id}/tokens")
+    def tokens(scan_id: int, request: Request) -> dict:
+        with _db(request).connect() as conn:
+            service.get_scan(conn, scan_id)
+            items = service.list_tokens(conn, scan_id)
+        for token in items:
+            token["crop_url"] = f"/v1/scans/{scan_id}/tokens/{token['id']}/crop.png"
+        return {"tokens": items}
+
+    @app.get("/v1/scans/{scan_id}/tokens/{token_id}/crop.png")
+    def token_crop(scan_id: int, token_id: int, request: Request) -> FileResponse:
+        with _db(request).connect() as conn:
+            token = next(
+                (t for t in service.list_tokens(conn, scan_id) if t["id"] == token_id), None
+            )
+        if token is None:
+            raise HTTPException(status_code=404, detail="token not found")
+        return _file(_storage(request), token["crop_key"], "image/png")
+
+    @app.patch("/v1/scans/{scan_id}/tokens/{token_id}")
+    def relabel_token(
+        scan_id: int, token_id: int, body: LabelPatch, request: Request
+    ) -> dict:
+        with _db(request).connect() as conn:
+            return service.set_token_label(conn, scan_id, token_id, body.label)
+
+    # --- regions, palette, template ---------------------------------------
+
+    @app.get("/v1/scans/{scan_id}/regions")
+    def regions(scan_id: int, request: Request) -> dict:
+        with _db(request).connect() as conn:
+            service.get_scan(conn, scan_id)
+            return {
+                "regions": service.list_regions(conn, scan_id),
+                "numbers": service.list_numbers(conn, scan_id),
+                "needs_review": service.count_needs_review(conn, scan_id),
+            }
+
+    @app.patch("/v1/scans/{scan_id}/regions/{region_id}")
+    def relabel_region(
+        scan_id: int, region_id: int, body: LabelPatch, request: Request
+    ) -> dict:
+        with _db(request).connect() as conn:
+            return service.set_region_number(conn, scan_id, region_id, body.label)
+
+    @app.get("/v1/scans/{scan_id}/palette")
+    def palette(scan_id: int, request: Request) -> dict:
+        with _db(request).connect() as conn:
+            return {"palette": service.get_palette(conn, scan_id)}
+
+    @app.post("/v1/scans/{scan_id}/palette")
+    def save_palette(
+        scan_id: int, body: PaletteRequest, request: Request
+    ) -> dict:
+        with _db(request).connect() as conn:
+            return service.save_palette(
+                conn,
+                scan_id,
+                palette_id=body.paletteId,
+                entries=body.entries,
+            )
+
+    @app.post("/v1/scans/{scan_id}/finalize", status_code=201)
+    def finalize(scan_id: int, request: Request) -> dict:
+        with _db(request).connect() as conn:
+            return _decorate_template(service.finalize_scan(conn, _storage(request), scan_id))
+
+    @app.get("/v1/templates/{template_id}")
+    def template(template_id: int, request: Request) -> dict:
+        with _db(request).connect() as conn:
+            return _decorate_template(service.get_template(conn, template_id))
+
+    @app.get("/v1/templates/{template_id}/label.png")
+    def template_label(template_id: int, request: Request) -> FileResponse:
+        with _db(request).connect() as conn:
+            template = service.get_template(conn, template_id)
+        return _file(_storage(request), template["label_key"], "image/png")
+
+    @app.get("/v1/templates/{template_id}/outline.png")
+    def template_outline(template_id: int, request: Request) -> FileResponse:
+        with _db(request).connect() as conn:
+            template = service.get_template(conn, template_id)
+        return _file(_storage(request), template["outline_key"], "image/png")
+
+    @app.get("/v1/templates/{template_id}/export.png")
+    def template_export(template_id: int, request: Request) -> FileResponse:
+        with _db(request).connect() as conn:
+            template = service.get_template(conn, template_id)
+        return _file(_storage(request), template["export_key"], "image/png")
+
+    app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+    return app
+
+
+# Uvicorn can also import this directly as "pbs_api.app:app"; lifespan starts
+# the worker unless PBS_WORKER=0.
+app = create_app()
+
+
+def main() -> None:
+    import uvicorn
+
+    uvicorn.run(
+        app,
+        host=os.getenv("PBS_HOST", "127.0.0.1"),
+        port=int(os.getenv("PBS_PORT", "8000")),
+    )
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()

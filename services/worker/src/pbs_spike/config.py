@@ -4,6 +4,15 @@
 CANONICAL_W = 1131
 CANONICAL_H = 1600
 
+# A3 uses the same aspect ratio at a larger raster size. The scan runner picks
+# between the two from the detected quad's pixel width.
+CANONICAL_A3_W = 1600
+CANONICAL_A3_H = 2262
+A3_MIN_QUAD_WIDTH = 2600
+
+# Maximum number of distinct numbers a kit can use (README: 1-24 colors).
+MAX_NUMBERS = 24
+
 # Spike dataset defaults.
 DEFAULT_COUNT = 10
 DEFAULT_K = 24

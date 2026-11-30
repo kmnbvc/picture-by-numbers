@@ -2,8 +2,10 @@
 
 Digitize a printed paint-by-numbers canvas into an interactive web coloring page.
 
-> **Status:** M0 spike implemented. See `services/worker/README.md` for how to run it
-> and `artifacts/m0_report.md` for the latest metrics.
+> **Status:** M0 spike and the M1 scan slice are implemented. See
+> `services/worker/README.md` for the CV spike, `services/api/README.md` for the
+> runnable upload → review → palette → template flow, and `artifacts/m0_report.md`
+> for the latest M0 metrics.
 
 ## Overview
 
@@ -81,6 +83,11 @@ filled by tapping.
   of individual regions.
 - **RGB-encoded region-ID PNG:** O(1) tap hit-testing in the browser via `getImageData`.
 - **Local disk for MVP:** fewer moving parts; swap in S3/R2 when scaling.
+
+The implemented M1 slice follows the same flow but substitutes SQLite
+(`BEGIN IMMEDIATE` job claims) for Postgres, local files for the volume/S3 layer
+and a plain HTML/JS UI for Next.js/Konva. It is the runnable contract for the
+production port, not the final deployment shape.
 
 ## Tech stack
 
@@ -212,7 +219,8 @@ GET    /v1/templates/{id}/export.png
 | Milestone | Scope |
 |---|---|
 | **M0 spike (done)** | Rectification + segmentation + token clustering on 10 synthetic canvases; 10/10 quads, 88/88 regions, 100% cluster purity on labelled tokens. PaddleOCR 3.7 is now the default backend on the pinned Python 3.12 runtime; RapidOCR is retained as an optional A/B backend. |
-| **M1 (weeks 1–2)** | Scan vertical slice: upload, async worker, cluster review, palette mapping, template creation |
+| **M1 slice (done)** | Python vertical slice: multipart upload, SQLite-backed async worker, cluster/token/region review, palette mapping, template creation + a no-build web UI. See `services/api/README.md`. |
+| **M1 production (next)** | Port the slice to Next.js PWA + FastAPI/SQLAlchemy + Postgres/Alembic + Docker Compose; capture gate and auth |
 | **M2 (weeks 2–3)** | Coloring canvas: raster fills, hit-testing, fill-all, progress, autosave |
 | **M3 (week 3–4)** | Golden-set tuning, capture guidance, PWA polish, error handling |
 | **Post-MVP** | Legend auto-scan, partially painted canvases, multi-photo stitching, export/share |
@@ -240,8 +248,20 @@ infra/             Compose, Caddy, migrations
 
 ## Development
 
-Not yet scaffolded. Planned entry point once M0 starts:
+The M1 slice runs without Node, Docker or Postgres:
 
 ```bash
-docker compose up
+python3.12 -m pip install -e services/worker -e 'services/api[dev]'
+PBS_OCR_BACKEND=none pbs-api   # http://127.0.0.1:8000
 ```
+
+`PBS_OCR_BACKEND=auto` (the default) enables the M0 PaddleOCR suggestions;
+`none` is useful for a fast demo where every token goes to manual review. The
+worker can also be run separately with `PBS_WORKER=0 pbs-api` + `pbs-worker`.
+Run the regression suite with:
+
+```bash
+.venv/bin/python -m pytest services/worker/tests services/api/tests -q
+```
+
+The production stack (Next.js, Postgres, Compose) is still to be scaffolded.

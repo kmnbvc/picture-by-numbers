@@ -1,0 +1,192 @@
+import cv2
+import numpy as np
+from fastapi.testclient import TestClient
+
+from conftest import drain_queue
+from pbs_spike.synth import generate_sample
+
+from pbs_api import service
+
+
+def upload_canvas(client: TestClient) -> dict:
+    project = client.post("/v1/projects", json={"title": "Test kit"}).json()
+    photo, _ = generate_sample("api-test", width=900, height=1200, grid=(4, 5), k=12, seed=9)
+    ok, encoded = cv2.imencode(".jpg", photo)
+    assert ok
+    response = client.post(
+        f"/v1/projects/{project['id']}/scans",
+        files={"file": ("canvas.jpg", encoded.tobytes(), "image/jpeg")},
+    )
+    assert response.status_code == 202, response.text
+    return response.json()
+
+
+def ready_scan(client: TestClient) -> dict:
+    scan = upload_canvas(client)
+    assert scan["status"] == "queued"
+    assert drain_queue(client) == 1
+    ready = client.get(f"/v1/scans/{scan['id']}").json()
+    assert ready["status"] == "ready", ready
+    return ready
+
+
+def test_full_scan_to_template_flow(client: TestClient):
+    assert client.get("/").status_code == 200
+    assert client.get("/healthz").json() == {"ok": True}
+
+    scan = ready_scan(client)
+    assert scan["regions_total"] == 20
+    assert scan["quality"]["quad_detected"] is True
+
+    rectified = client.get(f"/v1/scans/{scan['id']}/rectified.png")
+    assert rectified.status_code == 200
+
+    clusters = client.get(f"/v1/scans/{scan['id']}/clusters").json()["clusters"]
+    assert len(clusters) == 1
+    assert clusters[0]["id"] == 0 and clusters[0]["needs_review"]
+    assert clusters[0]["size"] >= 15
+    assert client.get(clusters[0]["medoid_url"]).status_code == 200
+
+    relabel = client.patch(
+        f"/v1/scans/{scan['id']}/clusters/0", json={"label": 1}
+    )
+    assert relabel.status_code == 200, relabel.text
+
+    regions = client.get(f"/v1/scans/{scan['id']}/regions").json()
+    # Tokens cover most regions; the rest need a manual number from the UI.
+    for region in regions["regions"]:
+        if region["needs_review"]:
+            client.patch(
+                f"/v1/scans/{scan['id']}/regions/{region['id']}", json={"label": 1}
+            )
+    regions = client.get(f"/v1/scans/{scan['id']}/regions").json()
+    assert regions["needs_review"] == 0
+    assert {r["number"] for r in regions["regions"]} == {1}
+    assert regions["numbers"] == [{"number": 1, "count": 20}]
+
+    # A hand correction is preserved when tokens are relabelled again.
+    first_region = regions["regions"][0]
+    patched = client.patch(
+        f"/v1/scans/{scan['id']}/regions/{first_region['id']}", json={"label": 2}
+    )
+    assert patched.status_code == 200
+    assert client.patch(
+        f"/v1/scans/{scan['id']}/clusters/1", json={"label": 3}
+    ).status_code == 200
+    regions = client.get(f"/v1/scans/{scan['id']}/regions").json()["regions"]
+    by_id = {r["id"]: r for r in regions}
+    assert by_id[first_region["id"]]["number"] == 2
+    assert {r["number"] for r in regions} == {1, 2, 3}
+
+    blocked = client.post(f"/v1/scans/{scan['id']}/finalize")
+    assert blocked.status_code == 409 and "palette" in blocked.json()["detail"]
+
+    saved = client.post(
+        f"/v1/scans/{scan['id']}/palette",
+        json={"entries": {"1": "#FF8800", "2": "#00FF00", "3": "#0000FF"}},
+    )
+    assert saved.status_code == 200, saved.text
+
+    finalized = client.post(f"/v1/scans/{scan['id']}/finalize")
+    assert finalized.status_code == 201, finalized.text
+    template = finalized.json()
+    assert template["number_to_color"] == {
+        "1": "#FF8800", "2": "#00FF00", "3": "#0000FF"
+    }
+    assert len(template["regions"]) == 20
+    assert client.get(template["urls"]["label"]).status_code == 200
+    assert client.get(template["urls"]["outline"]).status_code == 200
+
+    export = client.get(template["urls"]["export"])
+    assert export.status_code == 200
+    image = cv2.imdecode(np.frombuffer(export.content, np.uint8), cv2.IMREAD_COLOR)
+    assert image is not None
+    colors = {tuple(int(v) for v in pixel[::-1]) for pixel in np.unique(image.reshape(-1, 3), axis=0)}
+    assert (0, 255, 0) in colors
+    assert (0, 0, 255) in colors
+
+    label = cv2.imdecode(
+        np.frombuffer(client.get(template["urls"]["label"]).content, np.uint8),
+        cv2.IMREAD_COLOR,
+    )
+    ids = {int(v) for v in np.unique(label[:, :, 2])} - {0}  # cv2 BGR: R is channel 2
+    assert ids == {r["raster_id"] for r in template["regions"]}
+
+
+class _FakeOCR:
+    name = "fake"
+
+    def suggest_image(self, image):
+        return []
+
+    def suggest(self, crop):
+        return 5, 0.95
+
+
+def test_ocr_suggestions_seed_confirmed_clusters(client: TestClient):
+    client.app.state.worker._ocr = _FakeOCR()
+    scan = ready_scan(client)
+    clusters = client.get(f"/v1/scans/{scan['id']}/clusters").json()["clusters"]
+    assert len(clusters) == 1
+    assert clusters[0]["id"] == 5
+    assert clusters[0]["label"] == 5
+    assert clusters[0]["needs_review"] is False
+    assert clusters[0]["size"] >= 15
+    regions = client.get(f"/v1/scans/{scan['id']}/regions").json()
+    assert {n["number"] for n in regions["numbers"]} == {5}
+
+
+def test_token_relabel_and_preset_palette(client: TestClient):
+    scan = ready_scan(client)
+    clusters = client.get(f"/v1/scans/{scan['id']}/clusters").json()["clusters"]
+    token_id = clusters[0]["tokens"][0]["id"]
+    assert client.patch(
+        f"/v1/scans/{scan['id']}/tokens/{token_id}", json={"label": 7}
+    ).status_code == 200
+
+    patched = client.post(
+        f"/v1/scans/{scan['id']}/palette", json={"paletteId": "acrylic-24"}
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["name"] == "Acrylic 24 (starter)"
+    assert patched.json()["entries"]["7"]["hex"].startswith("#")
+
+    with client.app.state.db.connect() as conn:
+        corrections = conn.execute("SELECT COUNT(*) AS n FROM corrections").fetchone()["n"]
+    assert corrections == 0
+
+
+def test_invalid_upload_fails_the_job(client: TestClient):
+    project = client.post("/v1/projects", json={"title": "Broken"}).json()
+    response = client.post(
+        f"/v1/projects/{project['id']}/scans",
+        files={"file": ("bad.jpg", b"not an image", "image/jpeg")},
+    )
+    assert response.status_code == 202
+    scan_id = response.json()["id"]
+    assert drain_queue(client) == 1
+    failed = client.get(f"/v1/scans/{scan_id}").json()
+    assert failed["status"] == "failed"
+    assert "cannot read image" in failed["error"]
+    assert client.get(f"/v1/scans/{scan_id}/clusters").json()["clusters"] == []
+
+
+def test_validation_errors(client: TestClient):
+    project = client.post("/v1/projects", json={"title": "V"}).json()
+    bad_type = client.post(
+        f"/v1/projects/{project['id']}/scans",
+        files={"file": ("notes.txt", b"text", "text/plain")},
+    )
+    assert bad_type.status_code == 415
+
+    scan = upload_canvas(client)
+    bad_palette = client.post(
+        f"/v1/scans/{scan['id']}/palette", json={"entries": {"1": "not-a-hex"}}
+    )
+    assert bad_palette.status_code == 409
+    bad_label = client.patch(
+        f"/v1/scans/{scan['id']}/clusters/0", json={"label": 99}
+    )
+    assert bad_label.status_code == 422
+    with client.app.state.db.connect() as conn:
+        assert service.get_scan(conn, scan["id"])["status"] == "queued"

@@ -1,0 +1,35 @@
+[project]
+name = "picture-by-numbers-api"
+version = "0.1.0"
+description = "M1 scan vertical slice: FastAPI, SQLite job queue and review UI"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "fastapi>=0.115,<1",
+  "uvicorn>=0.30",
+  "python-multipart>=0.0.9",
+  "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+pbs-api = "pbs_api.app:main"
+pbs-worker = "pbs_api.worker:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+pbs_api = ["web/*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "../worker/src"]
+testpaths = ["tests"]

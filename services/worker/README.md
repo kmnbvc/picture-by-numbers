@@ -109,7 +109,11 @@ Key takeaways:
 
 ## Next steps (M1)
 
+The M1 slice is implemented in `services/api/README.md`: `run_scan` (this
+package's API-friendly pipeline entry point) runs behind a FastAPI job queue,
+with cluster/token/region review, palette mapping and template creation.
+
 1. Collect 30 real blank A4/A3 canvas photos across a few kits and lighting conditions.
 2. Re-run with real ground truth; tune thresholds and OCR confidence cut-offs.
-3. Build the review UI around low-confidence/unlabelled tokens rather than cluster labels.
-4. Move `run_sample` behind the FastAPI job queue; persist regions, tokens and fills.
+3. Verify the review UI on real scans; refine crop thumbnails and confidence cut-offs.
+4. Port the SQLite slice to Postgres and wire persistent fills for M2.
