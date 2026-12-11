@@ -28,12 +28,34 @@
       <p id="scan-status">Waiting…</p>
       <div class="progress"><div id="scan-bar"></div></div>
       <p id="scan-quality" class="hint"></p>
-      <img id="rectified-preview" class="preview" alt="Rectified canvas" hidden>
+      <div id="scan-viewer" class="viewer" hidden>
+        <div class="viewer-stage-wrap">
+          <div id="viewer-stage" class="viewer-stage">
+            <img id="rectified-preview" class="viewer-image" alt="Rectified canvas">
+            <canvas id="region-overlay" class="viewer-overlay"></canvas>
+          </div>
+        </div>
+        <aside class="viewer-info">
+          <h3>Region inspector</h3>
+          <p class="hint">Click a region on the image to inspect it. All regions with the same number are highlighted. Use the outline toggle when numbers are hard to see.</p>
+          <div class="viewer-controls">
+            <label class="check"><input id="show-outline" type="checkbox"> Show outlines</label>
+            <button id="clear-selection" type="button">Clear</button>
+          </div>
+          <div id="region-details" class="region-details">
+            <p class="hint">No region selected.</p>
+          </div>
+          <div id="region-editor" class="region-editor" hidden>
+            <label>Number <input id="region-number-input" type="number" min="1" max="24"></label>
+            <button id="region-number-save" type="button" class="primary">Save region number</button>
+          </div>
+        </aside>
+      </div>
     </section>
 
     <section class="card" id="review-panel" hidden>
       <h2><span class="step">3</span> Review numbers</h2>
-      <p class="hint">Each card groups tokens with the same number. Confirm a suggestion by applying a number, or fill the blanks in “Needs review”. Region numbers follow token labels; you can still correct individual regions in the API.</p>
+      <p class="hint">Each card groups tokens with the same number. Confirm a suggestion by applying a number, or fill the blanks in “Needs review”. Click a region in the scan image to inspect it and correct its number directly.</p>
       <div id="clusters" class="cluster-grid"></div>
       <div id="region-review" class="region-review" hidden>
         <h3>Regions needing a number</h3>

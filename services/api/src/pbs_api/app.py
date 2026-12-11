@@ -43,6 +43,8 @@ def _scan_urls(scan_id: int) -> dict[str, str]:
     return {
         "detail": f"/v1/scans/{scan_id}",
         "rectified": f"/v1/scans/{scan_id}/rectified.png",
+        "label": f"/v1/scans/{scan_id}/label.png",
+        "outline": f"/v1/scans/{scan_id}/outline.png",
     }
 
 
@@ -183,6 +185,18 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
             scan = service.get_scan(conn, scan_id)
         return _file(_storage(request), scan["rectified_key"], "image/png")
 
+    @app.get("/v1/scans/{scan_id}/label.png")
+    def scan_label(scan_id: int, request: Request) -> FileResponse:
+        with _db(request).connect() as conn:
+            scan = service.get_scan(conn, scan_id)
+        return _file(_storage(request), scan["label_key"], "image/png")
+
+    @app.get("/v1/scans/{scan_id}/outline.png")
+    def scan_outline(scan_id: int, request: Request) -> FileResponse:
+        with _db(request).connect() as conn:
+            scan = service.get_scan(conn, scan_id)
+        return _file(_storage(request), scan["outline_key"], "image/png")
+
     # --- cluster / token review -------------------------------------------
 
     @app.get("/v1/scans/{scan_id}/clusters")
@@ -243,6 +257,35 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
                 "numbers": service.list_numbers(conn, scan_id),
                 "needs_review": service.count_needs_review(conn, scan_id),
             }
+
+    @app.get("/v1/scans/{scan_id}/region-at")
+    def region_at(scan_id: int, x: int, y: int, request: Request) -> dict:
+        with _db(request).connect() as conn:
+            scan = service.get_scan(conn, scan_id)
+            if not scan.get("label_key"):
+                raise HTTPException(status_code=404, detail="label raster not available")
+            if x < 0 or y < 0 or x >= int(scan["width"]) or y >= int(scan["height"]):
+                return {"raster_id": None, "region": None}
+            # Contract: id = R | G << 8 | B << 16 (saved as RGB PNG).
+            from PIL import Image
+            import numpy as np
+            label = np.asarray(Image.open(_storage(request).path(scan["label_key"])).convert("RGB"))
+            pixel = label[y, x]
+            raster_id = int(pixel[0]) | (int(pixel[1]) << 8) | (int(pixel[2]) << 16)
+            if raster_id == 0:
+                return {"raster_id": None, "region": None}
+            row = conn.execute(
+                "SELECT * FROM regions WHERE scan_id = ? AND raster_id = ?",
+                (scan_id, raster_id),
+            ).fetchone()
+            if row is None:
+                return {"raster_id": raster_id, "region": None}
+            region = dict(row)
+            for field in ("polygon", "centroid", "bbox"):
+                region[field] = service._load(region[f"{field}_json"])
+                del region[f"{field}_json"]
+            region["needs_review"] = bool(region["needs_review"])
+            return {"raster_id": raster_id, "region": region}
 
     @app.patch("/v1/scans/{scan_id}/regions/{region_id}")
     def relabel_region(

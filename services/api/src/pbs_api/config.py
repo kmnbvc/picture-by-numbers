@@ -37,7 +37,7 @@ class Settings:
     def from_env(cls) -> "Settings":
         return cls(
             data_dir=Path(os.getenv("PBS_DATA_DIR", str(DEFAULT_DATA_DIR))).expanduser(),
-            ocr_backend=os.getenv("PBS_OCR_BACKEND", "none"),
+            ocr_backend=os.getenv("PBS_OCR_BACKEND", "auto"),
             worker_enabled=_bool("PBS_WORKER", True),
             poll_interval=float(os.getenv("PBS_POLL_INTERVAL", "0.5")),
             max_upload_bytes=int(os.getenv("PBS_MAX_UPLOAD_BYTES", str(25 * 1024 * 1024))),

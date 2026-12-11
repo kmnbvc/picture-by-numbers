@@ -40,6 +40,18 @@ def test_full_scan_to_template_flow(client: TestClient):
 
     rectified = client.get(f"/v1/scans/{scan['id']}/rectified.png")
     assert rectified.status_code == 200
+    assert client.get(f"/v1/scans/{scan['id']}/label.png").status_code == 200
+    assert client.get(f"/v1/scans/{scan['id']}/outline.png").status_code == 200
+
+    regions_payload = client.get(f"/v1/scans/{scan['id']}/regions").json()
+    sample = next(r for r in regions_payload["regions"] if r["polygon"])
+    # Use centroid as a stable point inside the region.
+    x, y = [int(round(v)) for v in sample["centroid"]]
+    picked = client.get(f"/v1/scans/{scan['id']}/region-at", params={"x": x, "y": y}).json()
+    assert picked["raster_id"] == sample["raster_id"]
+    assert picked["region"]["id"] == sample["id"]
+    outside = client.get(f"/v1/scans/{scan['id']}/region-at", params={"x": -1, "y": -1}).json()
+    assert outside["region"] is None
 
     clusters = client.get(f"/v1/scans/{scan['id']}/clusters").json()["clusters"]
     assert len(clusters) == 1
