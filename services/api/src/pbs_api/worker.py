@@ -39,6 +39,11 @@ class ScanWorker:
             self._ocr = build_ocr(self.ocr_backend)
         return self._ocr
 
+    def _connect(self):
+        # Compatibility: Database.connect() yields raw sqlite connections for the
+        # SQLite path, and a wrapped connection for Postgres.
+        return self.db.connect()
+
     def process_one(self) -> bool:
         """Process one due job. Returns False when the queue is empty."""
         with self.db.connect() as conn:
@@ -94,7 +99,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     settings = Settings.from_env()
     worker = ScanWorker(
-        Database(settings.db_path),
+        Database(settings.db_path, settings.database_url),
         Storage(settings.storage_root),
         settings.ocr_backend,
         settings.poll_interval,

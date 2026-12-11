@@ -1,0 +1,337 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+
+type Scan = any;
+type Region = any;
+type Cluster = any;
+
+const API = process.env.NEXT_PUBLIC_API_BASE || "";
+
+async function api(path: string, options: RequestInit = {}) {
+  const res = await fetch(`${API}${path}`, { credentials: "include", ...options });
+  const text = await res.text();
+  let payload: any = null;
+  if (text) { try { payload = JSON.parse(text); } catch { payload = text; } }
+  if (!res.ok) throw new Error(payload?.detail || `${res.status} ${res.statusText}`);
+  return payload;
+}
+
+function hexColor(n: number) {
+  const hue = (n * 137.508) % 360;
+  return `hsl(${hue} 70% 55%)`;
+}
+
+export default function Home() {
+  const [title, setTitle] = useState("My kit");
+  const [file, setFile] = useState<File | null>(null);
+  const [scan, setScan] = useState<Scan | null>(null);
+  const [clusters, setClusters] = useState<Cluster[]>([]);
+  const [regions, setRegions] = useState<Region[]>([]);
+  const [numbers, setNumbers] = useState<any[]>([]);
+  const [presets, setPresets] = useState<any[]>([]);
+  const [presetId, setPresetId] = useState("");
+  const [selected, setSelected] = useState<Region | null>(null);
+  const [selectedNumber, setSelectedNumber] = useState<number | null>(null);
+  const [toast, setToast] = useState<{msg:string;kind?:string}|null>(null);
+  const [outline, setOutline] = useState(false);
+  const [template, setTemplate] = useState<any>(null);
+  const [gate, setGate] = useState<any>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const labelRef = useRef<ImageData | null>(null);
+  const pollRef = useRef<any>(null);
+
+  const showToast = (msg: string, kind?: string) => { setToast({msg,kind}); setTimeout(()=>setToast(null), 4000); };
+  const selectedRegions = useMemo(() => selectedNumber == null ? (selected ? [selected] : []) : regions.filter(r => r.number === selectedNumber), [regions, selected, selectedNumber]);
+
+  useEffect(() => { api("/v1/palettes").then((p)=>{setPresets(p); setPresetId(p[0]?.id||"");}).catch(e=>showToast(e.message,"error")); }, []);
+
+  useEffect(() => () => { if (pollRef.current) clearTimeout(pollRef.current); }, []);
+
+  async function runCaptureGate(f: File) {
+    const url = URL.createObjectURL(f);
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const c = document.createElement("canvas");
+    const max = 800;
+    const scale = Math.min(1, max / Math.max(img.width, img.height));
+    c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+    const ctx = c.getContext("2d")!;
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    const d = ctx.getImageData(0,0,c.width,c.height).data;
+    // blur proxy: variance of laplacian-ish simple diff
+    let sum=0,sum2=0,count=0,bright=0;
+    for (let y=1;y<c.height-1;y+=2){
+      for (let x=1;x<c.width-1;x+=2){
+        const i=(y*c.width+x)*4; const g=(d[i]+d[i+1]+d[i+2])/3;
+        const gx=((d[i+4]+d[i+5]+d[i+6])/3)-((d[i-4]+d[i-3]+d[i-2])/3);
+        const gy=((d[i+c.width*4]+d[i+c.width*4+1]+d[i+c.width*4+2])/3)-((d[i-c.width*4]+d[i-c.width*4+1]+d[i-c.width*4+2])/3);
+        const v=Math.abs(gx)+Math.abs(gy); sum+=v; sum2+=v*v; count++; if(g>245) bright++;
+      }
+    }
+    const mean=sum/count; const variance=(sum2/count)-mean*mean;
+    const glare=bright/count;
+    const result = {
+      width: img.width, height: img.height,
+      blurVariance: Number(variance.toFixed(1)),
+      glareRatio: Number(glare.toFixed(4)),
+      ok: img.width>=1600 && img.height>=1600 && variance>=120 && glare < 0.08,
+    };
+    URL.revokeObjectURL(url);
+    setGate(result);
+    return result;
+  }
+
+  async function refreshScan(scanId: number) {
+    const s = await api(`/v1/scans/${scanId}`);
+    setScan(s);
+    if (s.status === "queued" || s.status === "running") {
+      pollRef.current = setTimeout(() => refreshScan(scanId), 1000);
+    } else if (s.status === "ready") {
+      const [c, r] = await Promise.all([api(`/v1/scans/${scanId}/clusters`), api(`/v1/scans/${scanId}/regions`)]);
+      setClusters(c.clusters || []); setRegions(r.regions || []); setNumbers(r.numbers || []);
+      // load label raster for fast hit testing
+      const labelImg = new Image();
+      labelImg.crossOrigin = "anonymous";
+      labelImg.src = `${API}${s.urls.label}`;
+      await labelImg.decode();
+      const lc = document.createElement("canvas"); lc.width=labelImg.naturalWidth; lc.height=labelImg.naturalHeight;
+      const lctx = lc.getContext("2d", {willReadFrequently:true})!;
+      lctx.drawImage(labelImg,0,0);
+      labelRef.current = lctx.getImageData(0,0,lc.width,lc.height);
+      drawOverlay(s, r.regions || [], selected?.raster_id ?? null, selectedNumber);
+    } else if (s.status === "failed") {
+      showToast(s.error || "Scan failed", "error");
+    }
+  }
+
+  function drawOverlay(s: Scan, regs: Region[], selectedRasterId: number | null, selNumber: number | null) {
+    const img = imgRef.current; const canvas = canvasRef.current; if (!img || !canvas || !s) return;
+    const w = s.width || img.naturalWidth; const h = s.height || img.naturalHeight;
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext("2d")!; ctx.clearRect(0,0,w,h);
+    const same = selNumber == null ? [] : regs.filter((r:Region)=>r.number===selNumber);
+    for (const r of same) drawPoly(ctx, r.polygon, "rgba(64,156,255,0.18)", "rgba(51,88,212,0.55)", Math.max(2,w/700));
+    const sel = selectedRasterId == null ? null : regs.find((r:Region)=>r.raster_id===selectedRasterId);
+    if (sel) drawPoly(ctx, sel.polygon, "rgba(255,214,0,0.32)", "rgba(255,140,0,0.95)", Math.max(2.5,w/450));
+    ctx.font = `bold ${Math.max(12,w/95)}px system-ui`; ctx.textAlign="center"; ctx.textBaseline="middle"; ctx.lineWidth=3;
+    for (const r of [...same, ...(sel && !same.find((x:Region)=>x.raster_id===sel.raster_id) ? [sel] : [])]) {
+      const [cx,cy]=r.centroid||[0,0]; const label=r.number==null?"?":String(r.number);
+      ctx.strokeStyle="rgba(255,255,255,0.9)"; ctx.strokeText(label,cx,cy); ctx.fillStyle="#1d2229"; ctx.fillText(label,cx,cy);
+    }
+  }
+  function drawPoly(ctx: CanvasRenderingContext2D, poly: number[][], fill:string, stroke:string, lw:number) {
+    if (!poly || poly.length < 3) return;
+    ctx.save(); ctx.beginPath(); poly.forEach(([x,y],i)=> i?ctx.lineTo(x,y):ctx.moveTo(x,y)); ctx.closePath();
+    ctx.fillStyle=fill; ctx.strokeStyle=stroke; ctx.lineWidth=lw; ctx.fill(); ctx.stroke(); ctx.restore();
+  }
+
+  useEffect(() => { if (scan?.status==="ready") drawOverlay(scan, regions, selected?.raster_id ?? null, selectedNumber); }, [scan, regions, selected, selectedNumber]);
+
+  async function onUpload() {
+    if (!file) return showToast("Choose a photo first", "error");
+    const g = await runCaptureGate(file);
+    if (!g.ok) showToast("Capture quality looks low; upload will still work, but results may need review.", "error");
+    try {
+      const project = await api("/v1/projects", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({title})});
+      const form = new FormData(); form.append("file", file);
+      const s = await api(`/v1/projects/${project.id}/scans`, {method:"POST", body: form});
+      setScan(s); setClusters([]); setRegions([]); setNumbers([]); setTemplate(null); setSelected(null); setSelectedNumber(null);
+      refreshScan(s.id);
+    } catch (e:any) { showToast(e.message, "error"); }
+  }
+
+  function pointFromEvent(e: React.MouseEvent) {
+    const img = imgRef.current!; const rect = img.getBoundingClientRect();
+    const w = scan.width || img.naturalWidth; const h = scan.height || img.naturalHeight;
+    const x = Math.min(w-1, Math.max(0, Math.floor((e.clientX-rect.left) * w/rect.width)));
+    const y = Math.min(h-1, Math.max(0, Math.floor((e.clientY-rect.top) * h/rect.height)));
+    return {x,y};
+  }
+
+  async function onImageClick(e: React.MouseEvent) {
+    if (!scan || scan.status !== "ready") return;
+    const {x,y} = pointFromEvent(e);
+    const d = labelRef.current;
+    if (d) {
+      const off = (y*d.width+x)*4;
+      const rasterId = d.data[off] | (d.data[off+1]<<8) | (d.data[off+2]<<16);
+      const region = regions.find(r=>r.raster_id===rasterId);
+      if (region) { setSelected(region); setSelectedNumber(region.number ?? null); return; }
+    }
+    try {
+      const hit = await api(`/v1/scans/${scan.id}/region-at?x=${x}&y=${y}`);
+      if (hit.region) { setSelected(hit.region); setSelectedNumber(hit.region.number ?? null); }
+      else { setSelected(null); setSelectedNumber(null); }
+    } catch (err:any) { showToast(err.message, "error"); }
+  }
+
+  async function saveRegionNumber() {
+    if (!selected) return;
+    const input = (document.getElementById("region-number") as HTMLInputElement).value;
+    const label = Number(input); if (!label) return;
+    await saveSpecificRegion(selected.id, label);
+  }
+
+  async function saveSpecificRegion(regionId: number, label: number) {
+    if (!label || !scan) return;
+    const updated = await api(`/v1/scans/${scan.id}/regions/${regionId}`, {method:"PATCH", headers:{"Content-Type":"application/json"}, body: JSON.stringify({label})});
+    setSelected(updated); setSelectedNumber(updated.number ?? null);
+    const r = await api(`/v1/scans/${scan.id}/regions`); setRegions(r.regions||[]); setNumbers(r.numbers||[]);
+    const s = await api(`/v1/scans/${scan.id}`); setScan(s);
+    showToast(`Region ${updated.raster_id} set to ${label}`, "ok");
+  }
+
+  async function applyCluster(clusterId:number, value:string) {
+    const label = Number(value); if (!label) return;
+    await api(`/v1/scans/${scan.id}/clusters/${clusterId}`, {method:"PATCH", headers:{"Content-Type":"application/json"}, body: JSON.stringify({label})});
+    const [c,r,s] = await Promise.all([api(`/v1/scans/${scan.id}/clusters`), api(`/v1/scans/${scan.id}/regions`), api(`/v1/scans/${scan.id}`)]);
+    setClusters(c.clusters||[]); setRegions(r.regions||[]); setNumbers(r.numbers||[]); setScan(s);
+  }
+
+  async function savePalette() {
+    const entries:any = {};
+    for (const n of numbers) {
+      const hex = (document.getElementById(`color-${n.number}`) as HTMLInputElement)?.value;
+      const name = (document.getElementById(`name-${n.number}`) as HTMLInputElement)?.value || `Color ${n.number}`;
+      if (hex) entries[String(n.number)] = {hex, name};
+    }
+    await api(`/v1/scans/${scan.id}/palette`, {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({entries})});
+    showToast("Palette saved", "ok");
+  }
+
+  async function finalize() {
+    try {
+      const t = await api(`/v1/scans/${scan.id}/finalize`, {method:"POST"});
+      setTemplate(t); showToast("Template finalized", "ok");
+    } catch (e:any) { showToast(e.message, "error"); }
+  }
+
+  const preset = presets.find(p=>p.id===presetId);
+
+  return (
+    <>
+      <header>
+        <h1>Picture by Numbers</h1>
+        <p>Production port (M1): Next.js UI + FastAPI + worker + Docker/Postgres-ready stack.</p>
+      </header>
+      <main>
+        <section className="card">
+          <h2><span className="step">1</span>Upload a canvas</h2>
+          <p className="hint">Capture gate checks blur/glare/resolution on the client before upload.</p>
+          <div className="row">
+            <label>Project title<input value={title} onChange={e=>setTitle(e.target.value)} maxLength={120}/></label>
+            <label>Canvas photo<input type="file" accept=".jpg,.jpeg,.png,.webp" onChange={async e=>{const f=e.target.files?.[0]||null; setFile(f); if(f) await runCaptureGate(f);}}/></label>
+            <button className="primary" onClick={onUpload}>Upload &amp; scan</button>
+          </div>
+          {gate && <div className="gate">
+            <div>Resolution: <b>{gate.width}×{gate.height}</b> {gate.width>=1600 ? <span className="good">(ok)</span> : <span className="bad">(low)</span>}</div>
+            <div>Blur variance: <b>{gate.blurVariance}</b> {gate.blurVariance>=120 ? <span className="good">(ok)</span> : <span className="bad">(blurry)</span>}</div>
+            <div>Glare ratio: <b>{gate.glareRatio}</b> {gate.glareRatio<0.08 ? <span className="good">(ok)</span> : <span className="bad">(glare)</span>}</div>
+          </div>}
+        </section>
+
+        {scan && <section className="card">
+          <h2><span className="step">2</span>Scan status</h2>
+          <p>{scan.status === "ready" ? `Ready — ${scan.regions_total} regions, ${scan.regions_needs_review} need review` : scan.status}{scan.error ? `: ${scan.error}` : ""}</p>
+          <div className="progress"><div style={{width: scan.status==="ready"||scan.status==="failed"?"100%":scan.status==="running"?"55%":"15%"}}/></div>
+          {scan.quality && <p className="hint">Quad {scan.quality.quad_detected?"detected":"estimated"} · coverage {Math.round((scan.quality.coverage||0)*100)}% · blur {Number(scan.quality.blur_variance||0).toFixed(1)}</p>}
+
+          {scan.status === "ready" && <div className="viewer">
+            <div className="viewer-stage-wrap">
+              <div className="viewer-stage">
+                <img ref={imgRef} className="viewer-image" src={`${API}${outline ? scan.urls.outline : scan.urls.rectified}`} alt="Rectified canvas" onLoad={()=>drawOverlay(scan,regions,selected?.raster_id??null,selectedNumber)} />
+                <canvas ref={canvasRef} className="viewer-overlay" onClick={onImageClick} />
+              </div>
+            </div>
+            <aside className="viewer-info">
+              <h3>Region inspector</h3>
+              <p className="hint">Click a region. All regions with the same number are highlighted.</p>
+              <div className="row" style={{marginBottom:10}}>
+                <label style={{display:"flex",gap:8,alignItems:"center"}}><input type="checkbox" checked={outline} onChange={e=>setOutline(e.target.checked)}/> Show outlines</label>
+                <button onClick={()=>{setSelected(null); setSelectedNumber(null);}}>Clear</button>
+              </div>
+              {selected ? <div style={{display:"grid",gap:6}}>
+                <div><span className="hint">Region</span> <b>#{selected.raster_id}</b></div>
+                <div><span className="hint">Number</span> <b>{selected.number ?? "—"}</b></div>
+                <div><span className="hint">Same number highlighted</span> <b>{selectedNumber==null?"—":regions.filter(r=>r.number===selectedNumber).length}</b></div>
+                <div className="row"><label>Number<input key={selected.id} id="region-number" type="number" min={1} max={24} defaultValue={selected.number ?? ""}/></label><button className="primary" onClick={saveRegionNumber}>Save</button></div>
+              </div> : <p className="hint">No region selected.</p>}
+            </aside>
+          </div>}
+        </section>}
+
+        {(clusters.length>0 || regions.some((r:any)=>r.needs_review)) && <section className="card">
+          <h2><span className="step">3</span>Review numbers</h2>
+          <p className="hint">OCR suggestions are applied automatically where confident. Fix clusters/tokens here; click the image to correct specific regions.</p>
+          <div className="cluster-grid">
+            {clusters.map((c:any)=> (
+              <div key={c.id} className={`cluster ${c.needs_review?"needs-review":""}`}>
+                <img src={`${API}${c.medoid_url}`} alt="crop" />
+                <div><b>{c.needs_review?"Needs review":`Number ${c.label}`}</b></div>
+                <div className="hint">{c.size} tokens · {(c.confidence*100).toFixed(0)}%</div>
+                <div className="row">
+                  <input type="number" min={1} max={24} defaultValue={c.needs_review?"":c.label} id={`cluster-${c.id}`} style={{width:76}}/>
+                  <button onClick={()=>applyCluster(c.id,(document.getElementById(`cluster-${c.id}`) as HTMLInputElement).value)}>Apply</button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {regions.some((r:any)=>r.needs_review) && <div style={{marginTop:18, paddingTop:14, borderTop:"1px solid #e2e5ea"}}>
+            <h3 style={{margin:"0 0 6px", fontSize:15}}>Regions needing a number</h3>
+            <p className="hint">These regions have no parsed/assigned number. Click “Show” to highlight them on the image, then enter a number.</p>
+            <div className="palette-rows">
+              {regions.filter((r:any)=>r.needs_review).map((r:any)=> (
+                <div className="palette-row" key={r.id} style={selected?.id===r.id?{borderColor:"#f0b429", background:"#fffaf0"}:undefined}>
+                  <b style={{minWidth:90}}>Region {r.raster_id}</b>
+                  <span className="hint">{Math.round(r.area_px)} px²</span>
+                  <button onClick={()=>{setSelected(r); setSelectedNumber(r.number ?? null); window.scrollTo({top:0, behavior:"smooth"});}}>Show</button>
+                  <input type="number" min={1} max={24} defaultValue={r.number ?? ""} id={`region-needs-${r.id}`} style={{width:76}} />
+                  <button className="primary" onClick={()=>{
+                    const v = Number((document.getElementById(`region-needs-${r.id}`) as HTMLInputElement).value);
+                    if (!v) return showToast("Enter a number first", "error");
+                    saveSpecificRegion(r.id, v);
+                  }}>Save</button>
+                </div>
+              ))}
+            </div>
+          </div>}
+        </section>}
+
+        {numbers.length>0 && <section className="card">
+          <h2><span className="step">4</span>Map numbers to colors</h2>
+          <div className="row">
+            <label>Preset<select value={presetId} onChange={e=>setPresetId(e.target.value)}>{presets.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+            <button onClick={()=>{ // apply preset to inputs
+              const p=presets.find((x:any)=>x.id===presetId); if(!p) return;
+              for(const n of numbers){ const e=p.entries[String(n.number)]||p.entries[String(((n.number-1)%24)+1)]; const c=document.getElementById(`color-${n.number}`) as HTMLInputElement; const nm=document.getElementById(`name-${n.number}`) as HTMLInputElement; if(c&&e) c.value=e.hex; if(nm&&e) nm.value=e.name; }
+            }}>Apply preset</button>
+          </div>
+          <div className="palette-rows">
+            {numbers.map((n:any)=>{
+              const e=preset?.entries?.[String(n.number)] || {hex:"#CCCCCC",name:`Color ${n.number}`};
+              return <div className="palette-row" key={n.number}>
+                <b style={{minWidth:90}}>Number {n.number}</b>
+                <span className="hint">{n.count} regions</span>
+                <input id={`color-${n.number}`} type="color" defaultValue={e.hex} />
+                <input id={`name-${n.number}`} type="text" defaultValue={e.name} style={{flex:1}} />
+              </div>;
+            })}
+          </div>
+          <div className="row"><button onClick={savePalette}>Save palette</button><button className="primary" onClick={finalize}>Finalize template</button></div>
+        </section>}
+
+        {template && <section className="card">
+          <h2><span className="step">5</span>Template ready</h2>
+          <p>Template #{template.id} · {template.regions?.length} regions · {Object.keys(template.number_to_color||{}).length} colors</p>
+          <img className="preview" src={`${API}${template.urls.export}`} alt="Template export" />
+          <p><a href={`${API}${template.urls.label}`} download="label.png">Download RGB label raster</a></p>
+        </section>}
+      </main>
+      {toast && <div className={`toast ${toast.kind||""}`}>{toast.msg}</div>}
+    </>
+  );
+}

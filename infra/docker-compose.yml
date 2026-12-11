@@ -1,0 +1,84 @@
+name: picture-by-numbers
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-pbs}
+      POSTGRES_USER: ${POSTGRES_USER:-pbs}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pbs}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pbs} -d ${POSTGRES_DB:-pbs}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: ..
+      dockerfile: services/api/Dockerfile
+    environment:
+      PBS_DATA_DIR: /data
+      PBS_DATABASE_URL: postgresql://${POSTGRES_USER:-pbs}:${POSTGRES_PASSWORD:-pbs}@postgres:5432/${POSTGRES_DB:-pbs}
+      PBS_OCR_BACKEND: ${PBS_OCR_BACKEND:-none}
+      PBS_WORKER: "0"
+      PBS_AUTH_PASSWORD: ${PBS_AUTH_PASSWORD:-}
+    volumes:
+      - app_data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    expose:
+      - "8000"
+    command: ["uvicorn", "pbs_api.app:app", "--host", "0.0.0.0", "--port", "8000"]
+
+  worker:
+    build:
+      context: ..
+      dockerfile: services/api/Dockerfile
+    environment:
+      PBS_DATA_DIR: /data
+      PBS_DATABASE_URL: postgresql://${POSTGRES_USER:-pbs}:${POSTGRES_PASSWORD:-pbs}@postgres:5432/${POSTGRES_DB:-pbs}
+      PBS_OCR_BACKEND: ${PBS_OCR_BACKEND:-auto}
+      PBS_AUTH_PASSWORD: ${PBS_AUTH_PASSWORD:-}
+    volumes:
+      - app_data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["python", "-m", "pbs_api.worker"]
+
+  web:
+    build:
+      context: ../apps/web
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE: ""
+    environment:
+      NODE_ENV: production
+    depends_on:
+      - api
+    expose:
+      - "3000"
+
+  caddy:
+    image: caddy:2-alpine
+    environment:
+      PORT: ${PORT:-8080}
+    ports:
+      - "${PORT:-8080}:8080"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - web
+      - api
+
+volumes:
+  postgres_data:
+  app_data:
+  caddy_data:
+  caddy_config:

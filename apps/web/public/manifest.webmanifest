@@ -1,0 +1,9 @@
+{
+  "name": "Picture by Numbers",
+  "short_name": "PBN",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f5f6f8",
+  "theme_color": "#3358d4",
+  "description": "Scan and color paint-by-numbers canvases."
+}

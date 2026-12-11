@@ -24,6 +24,10 @@ class Settings:
     worker_enabled: bool = True
     poll_interval: float = 0.5
     max_upload_bytes: int = 25 * 1024 * 1024
+    # Optional single-password gate for the M1 production slice.
+    auth_password: str = ""
+    # Reserved for the Postgres port; the current slice uses SQLite at db_path.
+    database_url: str = ""
 
     @property
     def db_path(self) -> Path:
@@ -41,4 +45,6 @@ class Settings:
             worker_enabled=_bool("PBS_WORKER", True),
             poll_interval=float(os.getenv("PBS_POLL_INTERVAL", "0.5")),
             max_upload_bytes=int(os.getenv("PBS_MAX_UPLOAD_BYTES", str(25 * 1024 * 1024))),
+            auth_password=os.getenv("PBS_AUTH_PASSWORD", ""),
+            database_url=os.getenv("PBS_DATABASE_URL", os.getenv("DATABASE_URL", "")),
         )

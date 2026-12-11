@@ -248,20 +248,44 @@ infra/             Compose, Caddy, migrations
 
 ## Development
 
-The M1 slice runs without Node, Docker or Postgres:
+### M1 slice (no Node/Docker/Postgres)
 
 ```bash
 python3.12 -m pip install -e services/worker -e 'services/api[dev]'
-PBS_OCR_BACKEND=none pbs-api   # http://127.0.0.1:8000
+.venv/bin/pbs-api   # http://127.0.0.1:8000
 ```
 
-`PBS_OCR_BACKEND=auto` (the default) enables the M0 PaddleOCR suggestions;
-`none` is useful for a fast demo where every token goes to manual review. The
-worker can also be run separately with `PBS_WORKER=0 pbs-api` + `pbs-worker`.
-Run the regression suite with:
+`PBS_OCR_BACKEND=auto` (default) enables automatic digit parsing (PaddleOCR).
+Use `PBS_OCR_BACKEND=none` for a fast demo where tokens go to manual review.
+Run the worker separately with `PBS_WORKER=0 pbs-api` + `pbs-worker`.
+
+### M1 production port (Docker Compose)
+
+```bash
+cd infra
+cp .env.example .env
+docker compose up --build
+# open http://localhost:8080
+```
+
+This starts Caddy + Next.js web + FastAPI + worker + Postgres. The API uses
+Postgres when `PBS_DATABASE_URL` is set (SQLite remains the local default).
+
+### Next.js web (local dev)
+
+```bash
+# terminal 1
+.venv/bin/pbs-api
+
+# terminal 2
+cd apps/web
+export PATH="/usr/lib/Qwen Code Desktop/runtime/qwen-code/node/bin:$PATH"
+NEXT_PUBLIC_API_BASE=http://127.0.0.1:8000 npm install
+NEXT_PUBLIC_API_BASE=http://127.0.0.1:8000 npm run dev
+```
+
+### Tests
 
 ```bash
 .venv/bin/python -m pytest services/worker/tests services/api/tests -q
 ```
-
-The production stack (Next.js, Postgres, Compose) is still to be scaffolded.

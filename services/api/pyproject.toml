@@ -12,6 +12,12 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+prod = [
+  "psycopg[binary]>=3.2",
+  "SQLAlchemy>=2.0",
+  "alembic>=1.13",
+]
+
 
 [project.scripts]
 pbs-api = "pbs_api.app:main"

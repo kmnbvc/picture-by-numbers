@@ -7,8 +7,9 @@ import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import service
@@ -67,7 +68,7 @@ def _decorate_template(template: dict) -> dict:
 
 def create_app(settings: Settings | None = None, start_worker: bool | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
-    database = Database(settings.db_path)
+    database = Database(settings.db_path, settings.database_url)
     storage = Storage(settings.storage_root)
     worker = ScanWorker(
         database, storage, settings.ocr_backend, settings.poll_interval
@@ -102,6 +103,23 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
     app.state.storage = storage
     app.state.worker = worker
 
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=os.getenv("PBS_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(","),
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    def require_auth(request: Request) -> None:
+        password = request.app.state.settings.auth_password
+        if not password:
+            return
+        if request.cookies.get("pbs_auth") != password:
+            raise HTTPException(status_code=401, detail="authentication required")
+
+    auth = [Depends(require_auth)]
+
     @app.exception_handler(service.NotFoundError)
     async def not_found(_: Request, exc: service.NotFoundError):
         return JSONResponse(status_code=404, content={"detail": str(exc)})
@@ -109,6 +127,23 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
     @app.exception_handler(service.StateError)
     async def bad_state(_: Request, exc: service.StateError):
         return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+    @app.post("/v1/auth/login")
+    def login(request: Request, body: dict):
+        password = request.app.state.settings.auth_password
+        if not password:
+            return {"ok": True, "auth": "disabled"}
+        if body.get("password") != password:
+            raise HTTPException(status_code=401, detail="invalid password")
+        response = JSONResponse({"ok": True})
+        response.set_cookie("pbs_auth", password, httponly=True, samesite="lax")
+        return response
+
+    @app.post("/v1/auth/logout")
+    def logout() -> RedirectResponse:
+        response = RedirectResponse("/", status_code=303)
+        response.delete_cookie("pbs_auth")
+        return response
 
     # --- health / UI -------------------------------------------------------
 
@@ -122,28 +157,28 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
 
     # --- projects and uploads ---------------------------------------------
 
-    @app.get("/v1/palettes")
+    @app.get("/v1/palettes", dependencies=auth)
     def palettes() -> list[dict]:
         return PRESETS
 
-    @app.post("/v1/projects", status_code=201)
+    @app.post("/v1/projects", status_code=201, dependencies=auth)
     def create_project(body: ProjectCreate, request: Request) -> dict:
         with _db(request).connect() as conn:
             return service.create_project(conn, body.title)
 
-    @app.get("/v1/projects")
+    @app.get("/v1/projects", dependencies=auth)
     def projects(request: Request) -> list[dict]:
         with _db(request).connect() as conn:
             return service.list_projects(conn)
 
-    @app.get("/v1/projects/{project_id}")
+    @app.get("/v1/projects/{project_id}", dependencies=auth)
     def project(project_id: int, request: Request) -> dict:
         with _db(request).connect() as conn:
             return service.get_project(conn, project_id) | {
                 "scans": service.list_scans(conn, project_id)
             }
 
-    @app.post("/v1/projects/{project_id}/scans", status_code=202)
+    @app.post("/v1/projects/{project_id}/scans", status_code=202, dependencies=auth)
     async def upload_scan(
         project_id: int, request: Request, file: UploadFile = File(...)
     ) -> dict:
@@ -161,7 +196,7 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
             _storage(request).write(scan["source_key"], data)
         return scan
 
-    @app.get("/v1/scans/{scan_id}")
+    @app.get("/v1/scans/{scan_id}", dependencies=auth)
     def scan_status(scan_id: int, request: Request) -> dict:
         with _db(request).connect() as conn:
             scan = service.get_scan(conn, scan_id)
@@ -179,19 +214,19 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
             }
         return result
 
-    @app.get("/v1/scans/{scan_id}/rectified.png")
+    @app.get("/v1/scans/{scan_id}/rectified.png", dependencies=auth)
     def rectified(scan_id: int, request: Request) -> FileResponse:
         with _db(request).connect() as conn:
             scan = service.get_scan(conn, scan_id)
         return _file(_storage(request), scan["rectified_key"], "image/png")
 
-    @app.get("/v1/scans/{scan_id}/label.png")
+    @app.get("/v1/scans/{scan_id}/label.png", dependencies=auth)
     def scan_label(scan_id: int, request: Request) -> FileResponse:
         with _db(request).connect() as conn:
             scan = service.get_scan(conn, scan_id)
         return _file(_storage(request), scan["label_key"], "image/png")
 
-    @app.get("/v1/scans/{scan_id}/outline.png")
+    @app.get("/v1/scans/{scan_id}/outline.png", dependencies=auth)
     def scan_outline(scan_id: int, request: Request) -> FileResponse:
         with _db(request).connect() as conn:
             scan = service.get_scan(conn, scan_id)
@@ -199,20 +234,20 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
 
     # --- cluster / token review -------------------------------------------
 
-    @app.get("/v1/scans/{scan_id}/clusters")
+    @app.get("/v1/scans/{scan_id}/clusters", dependencies=auth)
     def clusters(scan_id: int, request: Request) -> dict:
         with _db(request).connect() as conn:
             service.get_scan(conn, scan_id)
             items = [_decorate_cluster(scan_id, c) for c in service.list_clusters(conn, scan_id)]
         return {"clusters": items}
 
-    @app.get("/v1/scans/{scan_id}/clusters/{cluster_id}/crop.png")
+    @app.get("/v1/scans/{scan_id}/clusters/{cluster_id}/crop.png", dependencies=auth)
     def cluster_crop(scan_id: int, cluster_id: int, request: Request) -> FileResponse:
         with _db(request).connect() as conn:
             cluster = service._get_cluster(conn, scan_id, cluster_id)
         return _file(_storage(request), cluster["medoid_key"], "image/png")
 
-    @app.patch("/v1/scans/{scan_id}/clusters/{cluster_id}")
+    @app.patch("/v1/scans/{scan_id}/clusters/{cluster_id}", dependencies=auth)
     def relabel_cluster(
         scan_id: int, cluster_id: int, body: LabelPatch, request: Request
     ) -> dict:
@@ -220,7 +255,7 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
             cluster = service.set_cluster_label(conn, scan_id, cluster_id, body.label)
         return _decorate_cluster(scan_id, cluster)
 
-    @app.get("/v1/scans/{scan_id}/tokens")
+    @app.get("/v1/scans/{scan_id}/tokens", dependencies=auth)
     def tokens(scan_id: int, request: Request) -> dict:
         with _db(request).connect() as conn:
             service.get_scan(conn, scan_id)
@@ -229,7 +264,7 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
             token["crop_url"] = f"/v1/scans/{scan_id}/tokens/{token['id']}/crop.png"
         return {"tokens": items}
 
-    @app.get("/v1/scans/{scan_id}/tokens/{token_id}/crop.png")
+    @app.get("/v1/scans/{scan_id}/tokens/{token_id}/crop.png", dependencies=auth)
     def token_crop(scan_id: int, token_id: int, request: Request) -> FileResponse:
         with _db(request).connect() as conn:
             token = next(
@@ -239,7 +274,7 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
             raise HTTPException(status_code=404, detail="token not found")
         return _file(_storage(request), token["crop_key"], "image/png")
 
-    @app.patch("/v1/scans/{scan_id}/tokens/{token_id}")
+    @app.patch("/v1/scans/{scan_id}/tokens/{token_id}", dependencies=auth)
     def relabel_token(
         scan_id: int, token_id: int, body: LabelPatch, request: Request
     ) -> dict:
@@ -248,7 +283,7 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
 
     # --- regions, palette, template ---------------------------------------
 
-    @app.get("/v1/scans/{scan_id}/regions")
+    @app.get("/v1/scans/{scan_id}/regions", dependencies=auth)
     def regions(scan_id: int, request: Request) -> dict:
         with _db(request).connect() as conn:
             service.get_scan(conn, scan_id)
@@ -258,7 +293,7 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
                 "needs_review": service.count_needs_review(conn, scan_id),
             }
 
-    @app.get("/v1/scans/{scan_id}/region-at")
+    @app.get("/v1/scans/{scan_id}/region-at", dependencies=auth)
     def region_at(scan_id: int, x: int, y: int, request: Request) -> dict:
         with _db(request).connect() as conn:
             scan = service.get_scan(conn, scan_id)
@@ -287,19 +322,19 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
             region["needs_review"] = bool(region["needs_review"])
             return {"raster_id": raster_id, "region": region}
 
-    @app.patch("/v1/scans/{scan_id}/regions/{region_id}")
+    @app.patch("/v1/scans/{scan_id}/regions/{region_id}", dependencies=auth)
     def relabel_region(
         scan_id: int, region_id: int, body: LabelPatch, request: Request
     ) -> dict:
         with _db(request).connect() as conn:
             return service.set_region_number(conn, scan_id, region_id, body.label)
 
-    @app.get("/v1/scans/{scan_id}/palette")
+    @app.get("/v1/scans/{scan_id}/palette", dependencies=auth)
     def palette(scan_id: int, request: Request) -> dict:
         with _db(request).connect() as conn:
             return {"palette": service.get_palette(conn, scan_id)}
 
-    @app.post("/v1/scans/{scan_id}/palette")
+    @app.post("/v1/scans/{scan_id}/palette", dependencies=auth)
     def save_palette(
         scan_id: int, body: PaletteRequest, request: Request
     ) -> dict:
@@ -311,29 +346,29 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
                 entries=body.entries,
             )
 
-    @app.post("/v1/scans/{scan_id}/finalize", status_code=201)
+    @app.post("/v1/scans/{scan_id}/finalize", status_code=201, dependencies=auth)
     def finalize(scan_id: int, request: Request) -> dict:
         with _db(request).connect() as conn:
             return _decorate_template(service.finalize_scan(conn, _storage(request), scan_id))
 
-    @app.get("/v1/templates/{template_id}")
+    @app.get("/v1/templates/{template_id}", dependencies=auth)
     def template(template_id: int, request: Request) -> dict:
         with _db(request).connect() as conn:
             return _decorate_template(service.get_template(conn, template_id))
 
-    @app.get("/v1/templates/{template_id}/label.png")
+    @app.get("/v1/templates/{template_id}/label.png", dependencies=auth)
     def template_label(template_id: int, request: Request) -> FileResponse:
         with _db(request).connect() as conn:
             template = service.get_template(conn, template_id)
         return _file(_storage(request), template["label_key"], "image/png")
 
-    @app.get("/v1/templates/{template_id}/outline.png")
+    @app.get("/v1/templates/{template_id}/outline.png", dependencies=auth)
     def template_outline(template_id: int, request: Request) -> FileResponse:
         with _db(request).connect() as conn:
             template = service.get_template(conn, template_id)
         return _file(_storage(request), template["outline_key"], "image/png")
 
-    @app.get("/v1/templates/{template_id}/export.png")
+    @app.get("/v1/templates/{template_id}/export.png", dependencies=auth)
     def template_export(template_id: int, request: Request) -> FileResponse:
         with _db(request).connect() as conn:
             template = service.get_template(conn, template_id)
