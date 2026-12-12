@@ -8,3 +8,4 @@ artifacts/
 var/
 .DS_Store
 .idea/
+.env

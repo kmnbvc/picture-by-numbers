@@ -147,7 +147,7 @@ def persist_scan_result(
     for region in result["regions"]:
         conn.execute(
             "INSERT INTO regions(scan_id, raster_id, number, polygon_json, centroid_json, "
-            "bbox_json, area_px, needs_review) VALUES (?, ?, NULL, ?, ?, ?, ?, 1)",
+            "bbox_json, area_px, needs_review, manual) VALUES (?, ?, NULL, ?, ?, ?, ?, 1, 0)",
             (
                 scan_id,
                 region["raster_id"],
