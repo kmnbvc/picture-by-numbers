@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 type Scan = any;
 type Region = any;
 type Cluster = any;
+type Gate = { width: number; height: number; blurVariance: number; glareRatio: number; ok: boolean };
 
 const API = process.env.NEXT_PUBLIC_API_BASE || "";
 
@@ -17,9 +18,46 @@ async function api(path: string, options: RequestInit = {}) {
   return payload;
 }
 
-function hexColor(n: number) {
-  const hue = (n * 137.508) % 360;
-  return `hsl(${hue} 70% 55%)`;
+function analyzeImageData(data: Uint8ClampedArray, width: number, height: number, sourceWidth = width, sourceHeight = height): Gate {
+  // blur proxy: variance of a simple gradient magnitude; glare: ratio of near-white pixels.
+  let sum = 0, sum2 = 0, count = 0, bright = 0;
+  for (let y = 1; y < height - 1; y += 2) {
+    for (let x = 1; x < width - 1; x += 2) {
+      const i = (y * width + x) * 4;
+      const g = (data[i] + data[i + 1] + data[i + 2]) / 3;
+      const gx = ((data[i + 4] + data[i + 5] + data[i + 6]) / 3) - ((data[i - 4] + data[i - 3] + data[i - 2]) / 3);
+      const gy = ((data[i + width * 4] + data[i + width * 4 + 1] + data[i + width * 4 + 2]) / 3) - ((data[i - width * 4] + data[i - width * 4 + 1] + data[i - width * 4 + 2]) / 3);
+      const v = Math.abs(gx) + Math.abs(gy);
+      sum += v; sum2 += v * v; count++;
+      if (g > 245) bright++;
+    }
+  }
+  const mean = count ? sum / count : 0;
+  const variance = count ? (sum2 / count) - mean * mean : 0;
+  const glare = count ? bright / count : 0;
+  return {
+    width: sourceWidth,
+    height: sourceHeight,
+    blurVariance: Number(variance.toFixed(1)),
+    glareRatio: Number(glare.toFixed(4)),
+    ok: sourceWidth >= 1600 && sourceHeight >= 1600 && variance >= 120 && glare < 0.08,
+  };
+}
+
+function drawBitmapToCanvas(
+  ctx: CanvasRenderingContext2D,
+  source: CanvasImageSource,
+  sourceWidth: number,
+  sourceHeight: number,
+  max = 800,
+) {
+  const scale = Math.min(1, max / Math.max(sourceWidth, sourceHeight));
+  const w = Math.max(2, Math.round(sourceWidth * scale));
+  const h = Math.max(2, Math.round(sourceHeight * scale));
+  ctx.canvas.width = w;
+  ctx.canvas.height = h;
+  ctx.drawImage(source, 0, 0, w, h);
+  return ctx.getImageData(0, 0, w, h);
 }
 
 export default function Home() {
@@ -36,52 +74,109 @@ export default function Home() {
   const [toast, setToast] = useState<{msg:string;kind?:string}|null>(null);
   const [outline, setOutline] = useState(false);
   const [template, setTemplate] = useState<any>(null);
-  const [gate, setGate] = useState<any>(null);
+  const [gate, setGate] = useState<Gate | null>(null);
+  const [liveGate, setLiveGate] = useState<Gate | null>(null);
+  const [cameraOn, setCameraOn] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const labelRef = useRef<ImageData | null>(null);
   const pollRef = useRef<any>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const liveCanvasRef = useRef<HTMLCanvasElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const liveTimerRef = useRef<any>(null);
 
   const showToast = (msg: string, kind?: string) => { setToast({msg,kind}); setTimeout(()=>setToast(null), 4000); };
   const selectedRegions = useMemo(() => selectedNumber == null ? (selected ? [selected] : []) : regions.filter(r => r.number === selectedNumber), [regions, selected, selectedNumber]);
 
   useEffect(() => { api("/v1/palettes").then((p)=>{setPresets(p); setPresetId(p[0]?.id||"");}).catch(e=>showToast(e.message,"error")); }, []);
 
-  useEffect(() => () => { if (pollRef.current) clearTimeout(pollRef.current); }, []);
+  useEffect(() => () => {
+    if (pollRef.current) clearTimeout(pollRef.current);
+    if (liveTimerRef.current) clearInterval(liveTimerRef.current);
+    if (streamRef.current) streamRef.current.getTracks().forEach(t => t.stop());
+  }, []);
 
   async function runCaptureGate(f: File) {
     const url = URL.createObjectURL(f);
-    const img = new Image();
-    img.src = url;
-    await img.decode();
-    const c = document.createElement("canvas");
-    const max = 800;
-    const scale = Math.min(1, max / Math.max(img.width, img.height));
-    c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
-    const ctx = c.getContext("2d")!;
-    ctx.drawImage(img, 0, 0, c.width, c.height);
-    const d = ctx.getImageData(0,0,c.width,c.height).data;
-    // blur proxy: variance of laplacian-ish simple diff
-    let sum=0,sum2=0,count=0,bright=0;
-    for (let y=1;y<c.height-1;y+=2){
-      for (let x=1;x<c.width-1;x+=2){
-        const i=(y*c.width+x)*4; const g=(d[i]+d[i+1]+d[i+2])/3;
-        const gx=((d[i+4]+d[i+5]+d[i+6])/3)-((d[i-4]+d[i-3]+d[i-2])/3);
-        const gy=((d[i+c.width*4]+d[i+c.width*4+1]+d[i+c.width*4+2])/3)-((d[i-c.width*4]+d[i-c.width*4+1]+d[i-c.width*4+2])/3);
-        const v=Math.abs(gx)+Math.abs(gy); sum+=v; sum2+=v*v; count++; if(g>245) bright++;
-      }
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      const c = document.createElement("canvas");
+      const ctx = c.getContext("2d", { willReadFrequently: true })!;
+      const d = drawBitmapToCanvas(ctx, img, img.naturalWidth, img.naturalHeight);
+      const result = analyzeImageData(d.data, d.width, d.height, img.naturalWidth, img.naturalHeight);
+      setGate(result);
+      return result;
+    } finally {
+      URL.revokeObjectURL(url);
     }
-    const mean=sum/count; const variance=(sum2/count)-mean*mean;
-    const glare=bright/count;
-    const result = {
-      width: img.width, height: img.height,
-      blurVariance: Number(variance.toFixed(1)),
-      glareRatio: Number(glare.toFixed(4)),
-      ok: img.width>=1600 && img.height>=1600 && variance>=120 && glare < 0.08,
-    };
-    URL.revokeObjectURL(url);
-    setGate(result);
-    return result;
+  }
+
+  function stopCamera() {
+    if (liveTimerRef.current) { clearInterval(liveTimerRef.current); liveTimerRef.current = null; }
+    if (streamRef.current) { streamRef.current.getTracks().forEach(t => t.stop()); streamRef.current = null; }
+    if (videoRef.current) { videoRef.current.srcObject = null; }
+    setCameraOn(false);
+  }
+
+  function sampleLiveQuality() {
+    const video = videoRef.current;
+    if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+    const canvas = liveCanvasRef.current || document.createElement("canvas");
+    liveCanvasRef.current = canvas;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return;
+    const d = drawBitmapToCanvas(ctx, video, video.videoWidth, video.videoHeight);
+    setLiveGate(analyzeImageData(d.data, d.width, d.height, video.videoWidth, video.videoHeight));
+  }
+
+  async function startCamera() {
+    setCameraError(null);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      const msg = "Camera access is not available in this browser/context.";
+      setCameraError(msg); showToast(msg, "error"); return;
+    }
+    try {
+      stopCamera();
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" }, width: { ideal: 2560 }, height: { ideal: 1920 } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      const video = videoRef.current;
+      if (!video) throw new Error("Video element not ready");
+      video.srcObject = stream;
+      await video.play();
+      setCameraOn(true);
+      sampleLiveQuality();
+      liveTimerRef.current = setInterval(sampleLiveQuality, 700);
+    } catch (e: any) {
+      stopCamera();
+      const msg = e?.name === "NotAllowedError" ? "Camera permission was denied." : (e?.message || "Could not start camera.");
+      setCameraError(msg);
+      showToast(msg, "error");
+    }
+  }
+
+  async function capturePhoto() {
+    const video = videoRef.current;
+    if (!video || !video.videoWidth || !video.videoHeight) {
+      showToast("Camera is not ready yet.", "error"); return;
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const blob: Blob | null = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.95));
+    if (!blob) { showToast("Could not capture photo.", "error"); return; }
+    const captured = new File([blob], `capture-${Date.now()}.jpg`, { type: "image/jpeg" });
+    setFile(captured);
+    await runCaptureGate(captured);
+    showToast("Photo captured. Review quality, then upload & scan.", "ok");
   }
 
   async function refreshScan(scanId: number) {
@@ -131,7 +226,7 @@ export default function Home() {
   useEffect(() => { if (scan?.status==="ready") drawOverlay(scan, regions, selected?.raster_id ?? null, selectedNumber); }, [scan, regions, selected, selectedNumber]);
 
   async function onUpload() {
-    if (!file) return showToast("Choose a photo first", "error");
+    if (!file) return showToast("Choose or capture a photo first", "error");
     const g = await runCaptureGate(file);
     if (!g.ok) showToast("Capture quality looks low; upload will still work, but results may need review.", "error");
     try {
@@ -211,6 +306,18 @@ export default function Home() {
 
   const preset = presets.find(p=>p.id===presetId);
 
+  function GateStatus({ g, label }: { g: Gate | null; label: string }) {
+    if (!g) return <div className="hint">{label}: waiting for image/camera...</div>;
+    return (
+      <div className="gate">
+        <div><b>{label}</b> {g.ok ? <span className="good">(looks good)</span> : <span className="bad">(needs attention)</span>}</div>
+        <div>Resolution: <b>{g.width}×{g.height}</b> {g.width>=1600 && g.height>=1600 ? <span className="good">(ok)</span> : <span className="bad">(low; aim for 1600px+)</span>}</div>
+        <div>Blur variance: <b>{g.blurVariance}</b> {g.blurVariance>=120 ? <span className="good">(sharp enough)</span> : <span className="bad">(blurry / low detail)</span>}</div>
+        <div>Glare ratio: <b>{g.glareRatio}</b> {g.glareRatio<0.08 ? <span className="good">(ok)</span> : <span className="bad">(possible glare)</span>}</div>
+      </div>
+    );
+  }
+
   return (
     <>
       <header>
@@ -220,17 +327,32 @@ export default function Home() {
       <main>
         <section className="card">
           <h2><span className="step">1</span>Upload a canvas</h2>
-          <p className="hint">Capture gate checks blur/glare/resolution on the client before upload.</p>
+          <p className="hint">Use your camera for live quality feedback, or pick an existing photo. Quality checks run on the client before upload.</p>
           <div className="row">
             <label>Project title<input value={title} onChange={e=>setTitle(e.target.value)} maxLength={120}/></label>
             <label>Canvas photo<input type="file" accept=".jpg,.jpeg,.png,.webp" onChange={async e=>{const f=e.target.files?.[0]||null; setFile(f); if(f) await runCaptureGate(f);}}/></label>
             <button className="primary" onClick={onUpload}>Upload &amp; scan</button>
           </div>
-          {gate && <div className="gate">
-            <div>Resolution: <b>{gate.width}×{gate.height}</b> {gate.width>=1600 ? <span className="good">(ok)</span> : <span className="bad">(low)</span>}</div>
-            <div>Blur variance: <b>{gate.blurVariance}</b> {gate.blurVariance>=120 ? <span className="good">(ok)</span> : <span className="bad">(blurry)</span>}</div>
-            <div>Glare ratio: <b>{gate.glareRatio}</b> {gate.glareRatio<0.08 ? <span className="good">(ok)</span> : <span className="bad">(glare)</span>}</div>
-          </div>}
+
+          <div className="camera-block">
+            <div className="row" style={{marginTop:12}}>
+              {!cameraOn ? <button onClick={startCamera}>Use camera</button> : <button onClick={stopCamera}>Stop camera</button>}
+              <button onClick={capturePhoto} disabled={!cameraOn}>Capture photo</button>
+              {file && <span className="hint">Selected: <b>{file.name}</b> ({Math.round(file.size/1024)} KB)</span>}
+            </div>
+            {cameraError && <p className="hint" style={{color:"var(--warn)"}}>{cameraError}</p>}
+            <div className="camera-grid">
+              <div>
+                <video ref={videoRef} className="camera-video" playsInline muted autoPlay />
+                <p className="hint" style={{marginTop:6}}>Live camera preview. Capture when the metrics look good.</p>
+              </div>
+              <div>
+                <GateStatus g={liveGate} label="Live camera quality" />
+              </div>
+            </div>
+          </div>
+
+          <GateStatus g={gate} label="Selected/captured photo" />
         </section>
 
         {scan && <section className="card">

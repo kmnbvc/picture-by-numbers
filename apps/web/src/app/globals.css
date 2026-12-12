@@ -23,4 +23,7 @@ button{cursor:pointer;font-weight:600;background:#f3f5f8} button.primary{backgro
 .toast.error{background:var(--warn)} .toast.ok{background:var(--ok)}
 .gate{display:grid;gap:6px;margin:10px 0;padding:10px;background:#f8fafc;border:1px solid var(--line);border-radius:8px}
 .gate .bad{color:var(--warn)} .gate .good{color:var(--ok)}
-@media (max-width:900px){.viewer{grid-template-columns:1fr}}
+.camera-block{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
+.camera-grid{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:16px;align-items:start;margin-top:12px}
+.camera-video{width:100%;max-height:420px;background:#111;border:1px solid var(--line);border-radius:10px;object-fit:contain;display:block}
+@media (max-width:900px){.viewer{grid-template-columns:1fr}.camera-grid{grid-template-columns:1fr}}
