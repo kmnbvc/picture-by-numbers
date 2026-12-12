@@ -98,13 +98,28 @@ class ScanWorker:
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     settings = Settings.from_env()
+    try:
+        database = Database(settings.db_path, settings.database_url, auto_migrate=True)
+    except Exception as exc:
+        raise SystemExit(f"pbs-worker: database migration/startup check failed: {exc}") from exc
+
+    readiness = database.readiness_status()
+    if not readiness.get("ok"):
+        raise SystemExit(f"pbs-worker: database not ready: {readiness}")
+
     worker = ScanWorker(
-        Database(settings.db_path, settings.database_url),
+        database,
         Storage(settings.storage_root),
         settings.ocr_backend,
         settings.poll_interval,
     )
-    print(f"pbs-worker: data_dir={settings.data_dir} ocr={settings.ocr_backend}")
+    logger.info(
+        "pbs-worker ready (data_dir=%s ocr=%s db=%s migrations=%s)",
+        settings.data_dir,
+        settings.ocr_backend,
+        readiness.get("checks", {}).get("db", {}).get("ok"),
+        readiness.get("checks", {}).get("migrations", {}).get("ok"),
+    )
     try:
         worker.run_forever()
     except KeyboardInterrupt:

@@ -188,6 +188,68 @@ class Database:
         cfg.set_main_option("sqlalchemy.url", self.sqlalchemy_url)
         command.upgrade(cfg, "head")
 
+    def _alembic_config(self):
+        from alembic.config import Config
+
+        cfg_path = Path(__file__).resolve().parents[2] / "alembic.ini"
+        scripts_path = Path(__file__).resolve().parents[2] / "alembic"
+        if not cfg_path.is_file() or not scripts_path.is_dir():
+            return None
+        cfg = Config(str(cfg_path))
+        cfg.set_main_option("script_location", str(scripts_path))
+        cfg.set_main_option("sqlalchemy.url", self.sqlalchemy_url)
+        return cfg
+
+    def migration_status(self) -> dict[str, Any]:
+        """Return Alembic migration status; safe to call for health checks."""
+        cfg = self._alembic_config()
+        if cfg is None:
+            # Fallback mode (no alembic assets packaged): schema is create_all-managed.
+            self.ping()
+            return {"ok": True, "mode": "create_all", "current": None, "heads": [], "pending": []}
+
+        from alembic.runtime.migration import MigrationContext
+        from alembic.script import ScriptDirectory
+
+        script = ScriptDirectory.from_config(cfg)
+        heads = list(script.get_heads())
+        with self.engine.connect() as conn:
+            context = MigrationContext.configure(conn)
+            current = context.get_current_heads()
+        pending = sorted(set(heads) - set(current))
+        return {
+            "ok": len(pending) == 0,
+            "mode": "alembic",
+            "current": current,
+            "heads": heads,
+            "pending": pending,
+        }
+
+    def ping(self) -> None:
+        with self.engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+
+    def readiness_status(self) -> dict[str, Any]:
+        status: dict[str, Any] = {"ok": True, "checks": {}}
+        try:
+            self.ping()
+            status["checks"]["db"] = {"ok": True}
+        except Exception as exc:
+            status["ok"] = False
+            status["checks"]["db"] = {"ok": False, "error": str(exc)}
+            status["checks"]["migrations"] = {"ok": False, "error": "skipped: database unavailable"}
+            return status
+
+        try:
+            migrations = self.migration_status()
+            status["checks"]["migrations"] = migrations
+            if not migrations.get("ok", False):
+                status["ok"] = False
+        except Exception as exc:
+            status["ok"] = False
+            status["checks"]["migrations"] = {"ok": False, "error": str(exc)}
+        return status
+
     @property
     def sqlalchemy_url(self) -> str:
         if self.pg:

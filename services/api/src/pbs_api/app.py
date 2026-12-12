@@ -68,7 +68,11 @@ def _decorate_template(template: dict) -> dict:
 
 def create_app(settings: Settings | None = None, start_worker: bool | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
-    database = Database(settings.db_path, settings.database_url)
+    # Boot check: fail fast with a clear error when DB/migrations are not ready.
+    database = Database(settings.db_path, settings.database_url, auto_migrate=True)
+    readiness = database.readiness_status()
+    if not readiness.get("ok"):
+        raise RuntimeError(f"Database not ready at startup: {readiness}")
     storage = Storage(settings.storage_root)
     worker = ScanWorker(
         database, storage, settings.ocr_backend, settings.poll_interval
@@ -149,7 +153,28 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
 
     @app.get("/healthz")
     def healthz() -> dict:
+        # Liveness: process is up.
         return {"ok": True}
+
+    @app.get("/readyz")
+    def readyz(request: Request):
+        # Readiness: DB reachable and migrations are at head.
+        status = _db(request).readiness_status()
+        code = 200 if status.get("ok") else 503
+        return JSONResponse(status_code=code, content=status)
+
+    @app.get("/v1/health")
+    def health(request: Request):
+        # Detailed health for operators; does not require auth.
+        ready = _db(request).readiness_status()
+        db_status = ready.get("checks", {}).get("db", {})
+        migrations = ready.get("checks", {}).get("migrations", {})
+        return {
+            "ok": bool(db_status.get("ok")),
+            "ready": bool(ready.get("ok")),
+            "db": db_status,
+            "migrations": migrations,
+        }
 
     @app.get("/", include_in_schema=False)
     def index() -> FileResponse:

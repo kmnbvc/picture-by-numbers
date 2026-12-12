@@ -33,6 +33,18 @@ def ready_scan(client: TestClient) -> dict:
 def test_full_scan_to_template_flow(client: TestClient):
     assert client.get("/").status_code == 200
     assert client.get("/healthz").json() == {"ok": True}
+    readyz = client.get("/readyz")
+    assert readyz.status_code == 200
+    ready_body = readyz.json()
+    assert ready_body["ok"] is True
+    assert ready_body["checks"]["db"]["ok"] is True
+    assert ready_body["checks"]["migrations"]["ok"] is True
+
+    health = client.get("/v1/health")
+    assert health.status_code == 200
+    health_body = health.json()
+    assert health_body["ok"] is True
+    assert health_body["ready"] is True
 
     scan = ready_scan(client)
     assert scan["regions_total"] == 20
@@ -202,3 +214,34 @@ def test_validation_errors(client: TestClient):
     assert bad_label.status_code == 422
     with client.app.state.db.connect() as conn:
         assert service.get_scan(conn, scan["id"])["status"] == "queued"
+
+def test_readyz_reports_not_ready_when_db_unavailable(client: TestClient):
+    db = client.app.state.db
+
+    def boom():
+        raise RuntimeError("db down")
+
+    db.ping = boom  # type: ignore[method-assign]
+    response = client.get("/readyz")
+    assert response.status_code == 503
+    body = response.json()
+    assert body["ok"] is False
+    assert body["checks"]["db"]["ok"] is False
+    assert "db down" in body["checks"]["db"]["error"]
+
+
+def test_readyz_reports_pending_migrations(client: TestClient):
+    db = client.app.state.db
+
+    db.migration_status = lambda: {  # type: ignore[method-assign]
+        "ok": False,
+        "mode": "alembic",
+        "current": [],
+        "heads": ["0001_initial_schema"],
+        "pending": ["0001_initial_schema"],
+    }
+    response = client.get("/readyz")
+    assert response.status_code == 503
+    body = response.json()
+    assert body["ok"] is False
+    assert body["checks"]["migrations"]["pending"] == ["0001_initial_schema"]
