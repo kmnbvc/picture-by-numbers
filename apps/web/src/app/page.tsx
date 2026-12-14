@@ -1,148 +1,30 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-
-type Scan = any;
-type Region = any;
-type Cluster = any;
-type Gate = { width: number; height: number; blurVariance: number; glareRatio: number; ok: boolean };
-type Point = { x: number; y: number };
-
-const API = process.env.NEXT_PUBLIC_API_BASE || "";
-
-function defaultQuad(w: number, h: number): Point[] {
-  const m = Math.round(Math.min(w, h) * 0.06);
-  return [
-    { x: m, y: m },
-    { x: w - m, y: m },
-    { x: w - m, y: h - m },
-    { x: m, y: h - m },
-  ];
-}
-
-function clampPoint(p: Point, w: number, h: number): Point {
-  return { x: Math.min(w - 1, Math.max(0, p.x)), y: Math.min(h - 1, Math.max(0, p.y)) };
-}
-
-// Try preferred camera settings first, then progressively simpler constraints.
-// Some browsers report NotFoundError for high-resolution/environment requests
-// even when a basic camera stream would work.
-const CAMERA_CONSTRAINTS: MediaStreamConstraints[] = [
-  { video: { facingMode: { ideal: "environment" }, width: { ideal: 2560 }, height: { ideal: 1920 } }, audio: false },
-  { video: { facingMode: { ideal: "environment" } }, audio: false },
-  { video: true, audio: false },
-];
-
-async function openCameraStream(): Promise<MediaStream> {
-  let lastError: any = null;
-  for (const constraints of CAMERA_CONSTRAINTS) {
-    try {
-      return await navigator.mediaDevices.getUserMedia(constraints);
-    } catch (err: any) {
-      lastError = err;
-      // Permission/secure-context errors will not be fixed by changing constraints.
-      if (err?.name === "NotAllowedError" || err?.name === "SecurityError") throw err;
-      // NotFoundError / OverconstrainedError: retry with simpler constraints.
-    }
-  }
-  throw lastError || new Error("Could not start camera.");
-}
-
-async function cameraErrorMessage(err: any): Promise<string> {
-  let videoInputs = 0;
-  try {
-    videoInputs = (await navigator.mediaDevices.enumerateDevices())
-      .filter((device) => device.kind === "videoinput").length;
-  } catch {
-    // Device enumeration can be blocked; keep a generic message below.
-  }
-
-  if (err?.name === "NotAllowedError") {
-    return "Camera permission was denied. Allow camera access in your browser settings, or choose a photo file instead.";
-  }
-  if (err?.name === "NotFoundError") {
-    return videoInputs
-      ? "No usable camera was found. Connect/enable a camera, or choose a photo file instead."
-      : "No camera is available on this device/browser. Choose a photo file instead.";
-  }
-  if (err?.name === "NotReadableError") {
-    return "The camera is already in use or unavailable. Close other apps using it, or choose a photo file instead.";
-  }
-  if (err?.name === "OverconstrainedError") {
-    return "This camera cannot provide the requested video settings. Try again, or choose a photo file instead.";
-  }
-  if (err?.name === "SecurityError") {
-    return "Camera access requires HTTPS or localhost. Open the app over HTTPS/localhost, or choose a photo file instead.";
-  }
-  return `${err?.message || "Could not start the camera."} Choose a photo file instead.`;
-}
-
-async function api(path: string, options: RequestInit = {}) {
-  const res = await fetch(`${API}${path}`, { credentials: "include", ...options });
-  const text = await res.text();
-  let payload: any = null;
-  if (text) { try { payload = JSON.parse(text); } catch { payload = text; } }
-  if (!res.ok) throw new Error(payload?.detail || `${res.status} ${res.statusText}`);
-  return payload;
-}
-
-function analyzeImageData(data: Uint8ClampedArray, width: number, height: number, sourceWidth = width, sourceHeight = height): Gate {
-  // blur proxy: variance of a simple gradient magnitude; glare: ratio of near-white pixels.
-  let sum = 0, sum2 = 0, count = 0, bright = 0;
-  for (let y = 1; y < height - 1; y += 2) {
-    for (let x = 1; x < width - 1; x += 2) {
-      const i = (y * width + x) * 4;
-      const g = (data[i] + data[i + 1] + data[i + 2]) / 3;
-      const gx = ((data[i + 4] + data[i + 5] + data[i + 6]) / 3) - ((data[i - 4] + data[i - 3] + data[i - 2]) / 3);
-      const gy = ((data[i + width * 4] + data[i + width * 4 + 1] + data[i + width * 4 + 2]) / 3) - ((data[i - width * 4] + data[i - width * 4 + 1] + data[i - width * 4 + 2]) / 3);
-      const v = Math.abs(gx) + Math.abs(gy);
-      sum += v; sum2 += v * v; count++;
-      if (g > 245) bright++;
-    }
-  }
-  const mean = count ? sum / count : 0;
-  const variance = count ? (sum2 / count) - mean * mean : 0;
-  const glare = count ? bright / count : 0;
-  return {
-    width: sourceWidth,
-    height: sourceHeight,
-    blurVariance: Number(variance.toFixed(1)),
-    glareRatio: Number(glare.toFixed(4)),
-    ok: sourceWidth >= 1600 && sourceHeight >= 1600 && variance >= 120 && glare < 0.08,
-  };
-}
-
-function drawBitmapToCanvas(
-  ctx: CanvasRenderingContext2D,
-  source: CanvasImageSource,
-  sourceWidth: number,
-  sourceHeight: number,
-  max = 800,
-) {
-  const scale = Math.min(1, max / Math.max(sourceWidth, sourceHeight));
-  const w = Math.max(2, Math.round(sourceWidth * scale));
-  const h = Math.max(2, Math.round(sourceHeight * scale));
-  ctx.canvas.width = w;
-  ctx.canvas.height = h;
-  ctx.drawImage(source, 0, 0, w, h);
-  return ctx.getImageData(0, 0, w, h);
-}
+import { CaptureSection } from "../components/CaptureSection";
+import { PaletteSection } from "../components/PaletteSection";
+import { ReviewSection } from "../components/ReviewSection";
+import { ScanStatusSection } from "../components/ScanStatusSection";
+import { TemplateSection } from "../components/TemplateSection";
+import { API, api } from "../lib/api";
+import { analyzeImageData, cameraErrorMessage, clampPoint, defaultQuad, drawBitmapToCanvas, openCameraStream } from "../lib/image";
+import type { Cluster, Gate, Point, Preset, Region, Scan, ToastState, Token } from "../lib/types";
 
 export default function Home() {
   const [title, setTitle] = useState("My kit");
   const [file, setFile] = useState<File | null>(null);
   const [scan, setScan] = useState<Scan | null>(null);
   const [clusters, setClusters] = useState<Cluster[]>([]);
-  const [tokens, setTokens] = useState<any[]>([]);
+  const [tokens, setTokens] = useState<Token[]>([]);
   const [tokenFilter, setTokenFilter] = useState<"all" | "low" | "needs-review">("needs-review");
   const [expandedClusters, setExpandedClusters] = useState<Set<number>>(new Set());
   const [regions, setRegions] = useState<Region[]>([]);
   const [numbers, setNumbers] = useState<any[]>([]);
-  const [presets, setPresets] = useState<any[]>([]);
+  const [presets, setPresets] = useState<Preset[]>([]);
   const [presetId, setPresetId] = useState("");
   const [selected, setSelected] = useState<Region | null>(null);
   const [selectedNumber, setSelectedNumber] = useState<number | null>(null);
-  const [toast, setToast] = useState<{msg:string;kind?:string}|null>(null);
+  const [toast, setToast] = useState<ToastState>(null);
   const [outline, setOutline] = useState(false);
   const [template, setTemplate] = useState<any>(null);
   const [gate, setGate] = useState<Gate | null>(null);
@@ -151,7 +33,7 @@ export default function Home() {
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [fileUrl, setFileUrl] = useState<string | null>(null);
   const [quadPoints, setQuadPoints] = useState<Point[] | null>(null);
-  const [quadImageSize, setQuadImageSize] = useState<{w:number;h:number} | null>(null);
+  const [quadImageSize, setQuadImageSize] = useState<{ w: number; h: number } | null>(null);
   const [showQuadEditor, setShowQuadEditor] = useState(false);
   const [quadDragIdx, setQuadDragIdx] = useState<number | null>(null);
   const imgRef = useRef<HTMLImageElement>(null);
@@ -165,10 +47,11 @@ export default function Home() {
   const quadImgRef = useRef<HTMLImageElement>(null);
   const fileUrlRef = useRef<string | null>(null);
 
-  const showToast = (msg: string, kind?: string) => { setToast({msg,kind}); setTimeout(()=>setToast(null), 4000); };
+  const showToast = (msg: string, kind?: "ok" | "error") => { setToast({ msg, kind }); setTimeout(() => setToast(null), 4000); };
   const selectedRegions = useMemo(() => selectedNumber == null ? (selected ? [selected] : []) : regions.filter(r => r.number === selectedNumber), [regions, selected, selectedNumber]);
+  void selectedRegions;
 
-  useEffect(() => { api("/v1/palettes").then((p)=>{setPresets(p); setPresetId(p[0]?.id||"");}).catch(e=>showToast(e.message,"error")); }, []);
+  useEffect(() => { api("/v1/palettes").then((p) => { setPresets(p); setPresetId(p[0]?.id || ""); }).catch(e => showToast(e.message, "error")); }, []);
 
   useEffect(() => () => {
     if (pollRef.current) clearTimeout(pollRef.current);
@@ -202,9 +85,7 @@ export default function Home() {
       const d = drawBitmapToCanvas(ctx, img, img.naturalWidth, img.naturalHeight);
       const result = analyzeImageData(d.data, d.width, d.height, img.naturalWidth, img.naturalHeight);
       setGate(result);
-      // Initialize manual quad editor to image corners (user can adjust before upload).
       setQuadPoints((prev) => {
-        // Keep existing points if they belong to same image dimensions and user already adjusted.
         if (prev && quadImageSize && quadImageSize.w === img.naturalWidth && quadImageSize.h === img.naturalHeight) return prev;
         return defaultQuad(img.naturalWidth, img.naturalHeight);
       });
@@ -218,53 +99,42 @@ export default function Home() {
   function stopCamera() {
     if (liveTimerRef.current) { clearInterval(liveTimerRef.current); liveTimerRef.current = null; }
     if (streamRef.current) { streamRef.current.getTracks().forEach(t => t.stop()); streamRef.current = null; }
-    if (videoRef.current) { videoRef.current.srcObject = null; }
     setCameraOn(false);
-  }
-
-  function sampleLiveQuality() {
-    const video = videoRef.current;
-    if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
-    const canvas = liveCanvasRef.current || document.createElement("canvas");
-    liveCanvasRef.current = canvas;
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    if (!ctx) return;
-    const d = drawBitmapToCanvas(ctx, video, video.videoWidth, video.videoHeight);
-    setLiveGate(analyzeImageData(d.data, d.width, d.height, video.videoWidth, video.videoHeight));
   }
 
   async function startCamera() {
     setCameraError(null);
-    if (!navigator.mediaDevices?.getUserMedia) {
-      const msg = "Camera access requires HTTPS/localhost and a browser with getUserMedia support. Choose a photo file instead.";
-      setCameraError(msg);
-      showToast(msg, "error");
-      return;
-    }
     try {
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error("Camera API is not available in this browser.");
       stopCamera();
       const stream = await openCameraStream();
       streamRef.current = stream;
       const video = videoRef.current;
-      if (!video) throw new Error("Video element not ready");
+      if (!video) throw new Error("Video element is not ready.");
       video.srcObject = stream;
       await video.play();
       setCameraOn(true);
-      sampleLiveQuality();
-      liveTimerRef.current = setInterval(sampleLiveQuality, 700);
+      const tick = () => {
+        const v = videoRef.current; if (!v || !v.videoWidth || !v.videoHeight) return;
+        const c = liveCanvasRef.current || document.createElement("canvas");
+        liveCanvasRef.current = c;
+        const ctx = c.getContext("2d", { willReadFrequently: true })!;
+        const d = drawBitmapToCanvas(ctx, v, v.videoWidth, v.videoHeight, 480);
+        setLiveGate(analyzeImageData(d.data, d.width, d.height, v.videoWidth, v.videoHeight));
+      };
+      tick();
+      liveTimerRef.current = setInterval(tick, 700);
     } catch (err: any) {
       stopCamera();
-      const msg = await cameraErrorMessage(err);
-      setCameraError(msg);
-      showToast(msg, "error");
+      const message = await cameraErrorMessage(err);
+      setCameraError(message);
+      showToast(message, "error");
     }
   }
 
   async function capturePhoto() {
     const video = videoRef.current;
-    if (!video || !video.videoWidth || !video.videoHeight) {
-      showToast("Camera is not ready yet.", "error"); return;
-    }
+    if (!video || !video.videoWidth || !video.videoHeight) { showToast("Camera is not ready yet.", "error"); return; }
     const canvas = document.createElement("canvas");
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
@@ -457,16 +327,6 @@ export default function Home() {
     } catch (e:any) { showToast(e.message, "error"); }
   }
 
-  function confidenceLabel(confidence: number) {
-    const pct = Math.round((confidence||0)*100);
-    return pct >= 85 ? "high" : pct >= 60 ? "medium" : "low";
-  }
-
-  function sourceBadge(token: any) {
-    if (token.label_state === "manual" || token.label_manual) return <span className="badge manual">manual</span>;
-    if (token.label_state === "needs-review" || token.label == null) return <span className="badge needs">needs review</span>;
-    return <span className="badge auto">auto · {token.label_source || "ocr"}</span>;
-  }
 
   async function savePalette() {
     const entries:any = {};
@@ -486,18 +346,16 @@ export default function Home() {
     } catch (e:any) { showToast(e.message, "error"); }
   }
 
-  const preset = presets.find(p=>p.id===presetId);
 
-  function GateStatus({ g, label }: { g: Gate | null; label: string }) {
-    if (!g) return <div className="hint">{label}: waiting for image/camera...</div>;
-    return (
-      <div className="gate">
-        <div><b>{label}</b> {g.ok ? <span className="good">(looks good)</span> : <span className="bad">(needs attention)</span>}</div>
-        <div>Resolution: <b>{g.width}×{g.height}</b> {g.width>=1600 && g.height>=1600 ? <span className="good">(ok)</span> : <span className="bad">(low; aim for 1600px+)</span>}</div>
-        <div>Blur variance: <b>{g.blurVariance}</b> {g.blurVariance>=120 ? <span className="good">(sharp enough)</span> : <span className="bad">(blurry / low detail)</span>}</div>
-        <div>Glare ratio: <b>{g.glareRatio}</b> {g.glareRatio<0.08 ? <span className="good">(ok)</span> : <span className="bad">(possible glare)</span>}</div>
-      </div>
-    );
+  function showRegion(r: Region) {
+    setSelected(r);
+    setSelectedNumber(r.number ?? null);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  async function handleFileChange(f: File | null) {
+    setSelectedFile(f);
+    if (f) await runCaptureGate(f);
   }
 
   return (
@@ -507,228 +365,81 @@ export default function Home() {
         <p>Production port (M1): Next.js UI + FastAPI + worker + Docker/Postgres-ready stack.</p>
       </header>
       <main>
-        <section className="card">
-          <h2><span className="step">1</span>Upload a canvas</h2>
-          <p className="hint">Use your camera for live quality feedback, or pick an existing photo. Quality checks run on the client before upload.</p>
-          <div className="row">
-            <label>Project title<input value={title} onChange={e=>setTitle(e.target.value)} maxLength={120}/></label>
-            <label>Canvas photo<input type="file" accept=".jpg,.jpeg,.png,.webp" onChange={async e=>{const f=e.target.files?.[0]||null; setSelectedFile(f); if(f) { await runCaptureGate(f); }}}/></label>
-            <button className="primary" onClick={onUpload}>Upload &amp; scan</button>
-          </div>
+        <CaptureSection
+          title={title}
+          setTitle={setTitle}
+          onUpload={onUpload}
+          file={file}
+          gate={gate}
+          liveGate={liveGate}
+          cameraOn={cameraOn}
+          cameraError={cameraError}
+          startCamera={startCamera}
+          stopCamera={stopCamera}
+          capturePhoto={capturePhoto}
+          onFileChange={handleFileChange}
+          videoRef={videoRef}
+          fileUrl={fileUrl}
+          quadPoints={quadPoints}
+          quadImageSize={quadImageSize}
+          showQuadEditor={showQuadEditor}
+          setShowQuadEditor={setShowQuadEditor}
+          resetQuad={() => { if (quadImageSize) setQuadPoints(defaultQuad(quadImageSize.w, quadImageSize.h)); }}
+          quadImgRef={quadImgRef}
+          onQuadPointerDown={onQuadPointerDown}
+          onQuadPointerMove={onQuadPointerMove}
+          onQuadPointerUp={onQuadPointerUp}
+        />
 
-          <div className="camera-block">
-            <div className="row" style={{marginTop:12}}>
-              {!cameraOn ? <button onClick={startCamera}>Use camera</button> : <button onClick={stopCamera}>Stop camera</button>}
-              <button onClick={capturePhoto} disabled={!cameraOn}>Capture photo</button>
-              {file && <span className="hint">Selected: <b>{file.name}</b> ({Math.round(file.size/1024)} KB)</span>}
-            </div>
-            {cameraError && <p className="hint" style={{color:"var(--warn)"}}>{cameraError}</p>}
-            <div className="camera-grid">
-              <div>
-                <video ref={videoRef} className="camera-video" playsInline muted autoPlay />
-                <p className="hint" style={{marginTop:6}}>Live camera preview. Capture when the metrics look good.</p>
-              </div>
-              <div>
-                <GateStatus g={liveGate} label="Live camera quality" />
-              </div>
-            </div>
-          </div>
+        {scan && (
+          <ScanStatusSection
+            scan={scan}
+            outline={outline}
+            setOutline={setOutline}
+            imgRef={imgRef}
+            canvasRef={canvasRef}
+            onImageClick={onImageClick}
+            onImageLoad={() => drawOverlay(scan, regions, selected?.raster_id ?? null, selectedNumber)}
+            selected={selected}
+            selectedNumber={selectedNumber}
+            regions={regions}
+            clearSelection={() => { setSelected(null); setSelectedNumber(null); }}
+            saveRegionNumber={saveRegionNumber}
+          />
+        )}
 
-          <GateStatus g={gate} label="Selected/captured photo" />
+        {(clusters.length > 0 || regions.some((r: any) => r.needs_review)) && (
+          <ReviewSection
+            clusters={clusters}
+            tokens={tokens}
+            regions={regions}
+            selected={selected}
+            expandedClusters={expandedClusters}
+            setExpandedClusters={setExpandedClusters}
+            tokenFilter={tokenFilter}
+            setTokenFilter={setTokenFilter}
+            applyCluster={applyCluster}
+            applyToken={applyToken}
+            saveSpecificRegion={saveSpecificRegion}
+            showRegion={showRegion}
+            showToast={showToast}
+          />
+        )}
 
-          {fileUrl && quadPoints && quadImageSize && (
-            <div className="quad-block">
-              <div className="row" style={{marginBottom:10}}>
-                <label style={{display:"flex",gap:8,alignItems:"center"}}>
-                  <input type="checkbox" checked={showQuadEditor} onChange={e=>setShowQuadEditor(e.target.checked)} />
-                  Use manual 4-corner quad (fallback / adjustment)
-                </label>
-                <button onClick={()=>setQuadPoints(defaultQuad(quadImageSize.w, quadImageSize.h))}>Reset corners</button>
-                <span className="hint">{showQuadEditor ? "Drag the 4 corner handles to match the canvas. This quad will be sent with upload." : "Auto-detect will be used on upload. Enable this if detection fails or is inaccurate."}</span>
-              </div>
-              <div className="quad-editor">
-                <div className="quad-stage"
-                  onPointerDown={showQuadEditor ? onQuadPointerDown : undefined}
-                  onPointerMove={showQuadEditor ? onQuadPointerMove : undefined}
-                  onPointerUp={showQuadEditor ? onQuadPointerUp : undefined}
-                  onPointerLeave={showQuadEditor ? onQuadPointerUp : undefined}
-                >
-                  <img ref={quadImgRef} src={fileUrl} alt="Selected canvas" className="quad-image" draggable={false} />
-                  <svg className="quad-svg" viewBox={`0 0 ${quadImageSize.w} ${quadImageSize.h}`} preserveAspectRatio="none">
-                    <polygon
-                      points={quadPoints.map(p=>`${p.x},${p.y}`).join(" ")}
-                      fill={showQuadEditor ? "rgba(51,88,212,0.10)" : "rgba(120,120,120,0.05)"}
-                      stroke={showQuadEditor ? "#3358d4" : "#999"}
-                      strokeWidth={Math.max(2, quadImageSize.w / 400)}
-                    />
-                    {quadPoints.map((p, i) => (
-                      <g key={i}>
-                        <circle cx={p.x} cy={p.y} r={Math.max(10, quadImageSize.w / 120)} fill={showQuadEditor ? "#fff" : "#eee"} stroke={showQuadEditor ? "#3358d4" : "#999"} strokeWidth={Math.max(2, quadImageSize.w / 500)} />
-                        <text x={p.x} y={p.y} textAnchor="middle" dominantBaseline="central" fontSize={Math.max(10, quadImageSize.w / 140)} fill={showQuadEditor ? "#3358d4" : "#777"} style={{userSelect:"none"}}>{i+1}</text>
-                      </g>
-                    ))}
-                  </svg>
-                </div>
-              </div>
-              <p className="hint" style={{marginTop:8}}>Corner order: 1 top-left, 2 top-right, 3 bottom-right, 4 bottom-left.</p>
-            </div>
-          )}
-        </section>
+        {numbers.length > 0 && (
+          <PaletteSection
+            numbers={numbers}
+            presets={presets}
+            presetId={presetId}
+            setPresetId={setPresetId}
+            savePalette={savePalette}
+            finalize={finalize}
+          />
+        )}
 
-        {scan && <section className="card">
-          <h2><span className="step">2</span>Scan status</h2>
-          <p>{scan.status === "ready" ? `Ready — ${scan.regions_total} regions, ${scan.regions_needs_review} need review` : scan.status}{scan.error ? `: ${scan.error}` : ""}</p>
-          <div className="progress"><div style={{width: scan.status==="ready"||scan.status==="failed"?"100%":scan.status==="running"?"55%":"15%"}}/></div>
-          {scan.quality && <p className="hint">Quad {scan.quality.quad_detected?"detected":"estimated"} · coverage {Math.round((scan.quality.coverage||0)*100)}% · blur {Number(scan.quality.blur_variance||0).toFixed(1)}</p>}
-
-          {scan.status === "ready" && <div className="viewer">
-            <div className="viewer-stage-wrap">
-              <div className="viewer-stage">
-                <img ref={imgRef} className="viewer-image" src={`${API}${outline ? scan.urls.outline : scan.urls.rectified}`} alt="Rectified canvas" onLoad={()=>drawOverlay(scan,regions,selected?.raster_id??null,selectedNumber)} />
-                <canvas ref={canvasRef} className="viewer-overlay" onClick={onImageClick} />
-              </div>
-            </div>
-            <aside className="viewer-info">
-              <h3>Region inspector</h3>
-              <p className="hint">Click a region. All regions with the same number are highlighted.</p>
-              <div className="row" style={{marginBottom:10}}>
-                <label style={{display:"flex",gap:8,alignItems:"center"}}><input type="checkbox" checked={outline} onChange={e=>setOutline(e.target.checked)}/> Show outlines</label>
-                <button onClick={()=>{setSelected(null); setSelectedNumber(null);}}>Clear</button>
-              </div>
-              {selected ? <div style={{display:"grid",gap:6}}>
-                <div><span className="hint">Region</span> <b>#{selected.raster_id}</b></div>
-                <div><span className="hint">Number</span> <b>{selected.number ?? "—"}</b></div>
-                <div><span className="hint">State</span> {selected.manual ? <span className="badge manual">manual correction</span> : <span className="badge auto">auto from tokens</span>}</div>
-                <div><span className="hint">Same number highlighted</span> <b>{selectedNumber==null?"—":regions.filter(r=>r.number===selectedNumber).length}</b></div>
-                <div className="row"><label>Number<input key={selected.id} id="region-number" type="number" min={1} max={24} defaultValue={selected.number ?? ""}/></label><button className="primary" onClick={saveRegionNumber}>Save</button></div>
-              </div> : <p className="hint">No region selected.</p>}
-            </aside>
-          </div>}
-        </section>}
-
-        {(clusters.length>0 || regions.some((r:any)=>r.needs_review)) && <section className="card">
-          <h2><span className="step">3</span>Review numbers</h2>
-          <p className="hint">OCR suggestions are applied automatically where confident. Fix clusters/tokens here; click the image to correct specific regions.</p>
-          <div className="cluster-grid">
-            {clusters.map((c:any)=> {
-              const expanded = expandedClusters.has(c.id);
-              const manual = c.label_manual_count > 0;
-              return <div key={c.id} className={`cluster ${c.needs_review?"needs-review":""} ${manual?"manual-cluster":""}`}>
-                <img src={`${API}${c.medoid_url}`} alt="crop" />
-                <div><b>{c.needs_review?"Needs review":`Number ${c.label}`}</b> {manual ? <span className="badge manual">manual</span> : <span className="badge auto">auto</span>}</div>
-                <div className="hint">{c.size} tokens · {(c.confidence*100).toFixed(0)}% · {confidenceLabel(c.confidence)} confidence</div>
-                <div className="row">
-                  <input type="number" min={1} max={24} defaultValue={c.needs_review?"":c.label} id={`cluster-${c.id}`} style={{width:76}}/>
-                  <button onClick={()=>applyCluster(c.id,(document.getElementById(`cluster-${c.id}`) as HTMLInputElement).value)}>Apply to all</button>
-                  <button onClick={()=>setExpandedClusters(prev => { const next = new Set(prev); if (next.has(c.id)) next.delete(c.id); else next.add(c.id); return next; })}>
-                    {expanded ? "Hide tokens" : `Tokens (${c.tokens?.length || 0})`}
-                  </button>
-                </div>
-                {expanded && <div className="token-list">
-                  {(c.tokens || []).map((t:any) => (
-                    <div className="token-row" key={t.id}>
-                      <img src={t.crop_url} alt={`token ${t.id}`} />
-                      <div className="token-meta">
-                        <div><b>Token {t.id}</b> · region {t.raster_id || "—"}</div>
-                        <div className="hint">suggestion {t.suggestion ?? "—"} · {(t.confidence*100).toFixed(0)}% · {confidenceLabel(t.confidence)}</div>
-                        <div>{sourceBadge(t)}</div>
-                      </div>
-                      <div className="row">
-                        <input type="number" min={1} max={24} defaultValue={t.label ?? t.suggestion ?? ""} id={`token-${t.id}`} style={{width:70}}/>
-                        <button onClick={()=>applyToken(t.id,(document.getElementById(`token-${t.id}`) as HTMLInputElement).value)}>Save</button>
-                      </div>
-                    </div>
-                  ))}
-                </div>}
-              </div>;
-            })}
-          </div>
-
-          {tokens.length > 0 && <div className="token-review-panel">
-            <div className="row" style={{marginBottom:10}}>
-              <b>Token-level review</b>
-              <select value={tokenFilter} onChange={e=>setTokenFilter(e.target.value as any)}>
-                <option value="needs-review">Needs review</option>
-                <option value="low">Low confidence (&lt;60%)</option>
-                <option value="all">All tokens</option>
-              </select>
-              <span className="hint">{tokens.length} tokens total</span>
-            </div>
-            <div className="token-grid">
-              {tokens.filter((t:any) => tokenFilter === "all"
-                || (tokenFilter === "low" && (t.confidence||0) < 0.6)
-                || (tokenFilter === "needs-review" && (t.label == null || t.label_state === "needs-review"))
-              ).map((t:any) => (
-                <div className="token-tile" key={t.id}>
-                  <img src={t.crop_url} alt={`token ${t.id}`} />
-                  <div className="hint">#{t.id} · {t.raster_id || "—"}</div>
-                  <div>{(t.confidence*100).toFixed(0)}% · {confidenceLabel(t.confidence)}</div>
-                  <div>{sourceBadge(t)}</div>
-                  <div className="row">
-                    <input type="number" min={1} max={24} defaultValue={t.label ?? t.suggestion ?? ""} id={`tile-token-${t.id}`} style={{width:64}}/>
-                    <button onClick={()=>applyToken(t.id,(document.getElementById(`tile-token-${t.id}`) as HTMLInputElement).value)}>Save</button>
-                  </div>
-                </div>
-              ))}
-            </div>
-            {tokens.filter((t:any) => tokenFilter === "all"
-              || (tokenFilter === "low" && (t.confidence||0) < 0.6)
-              || (tokenFilter === "needs-review" && (t.label == null || t.label_state === "needs-review"))
-            ).length === 0 && <p className="hint">No tokens match this filter.</p>}
-          </div>}
-
-          {regions.some((r:any)=>r.needs_review) && <div style={{marginTop:18, paddingTop:14, borderTop:"1px solid #e2e5ea"}}>
-            <h3 style={{margin:"0 0 6px", fontSize:15}}>Regions needing a number</h3>
-            <p className="hint">These regions have no parsed/assigned number. Click “Show” to highlight them on the image, then enter a number.</p>
-            <div className="palette-rows">
-              {regions.filter((r:any)=>r.needs_review).map((r:any)=> (
-                <div className="palette-row" key={r.id} style={selected?.id===r.id?{borderColor:"#f0b429", background:"#fffaf0"}:undefined}>
-                  <b style={{minWidth:90}}>Region {r.raster_id}</b>
-                  <span className="hint">{Math.round(r.area_px)} px²</span>
-                  <button onClick={()=>{setSelected(r); setSelectedNumber(r.number ?? null); window.scrollTo({top:0, behavior:"smooth"});}}>Show</button>
-                  <input type="number" min={1} max={24} defaultValue={r.number ?? ""} id={`region-needs-${r.id}`} style={{width:76}} />
-                  <button className="primary" onClick={()=>{
-                    const v = Number((document.getElementById(`region-needs-${r.id}`) as HTMLInputElement).value);
-                    if (!v) return showToast("Enter a number first", "error");
-                    saveSpecificRegion(r.id, v);
-                  }}>Save</button>
-                </div>
-              ))}
-            </div>
-          </div>}
-        </section>}
-
-        {numbers.length>0 && <section className="card">
-          <h2><span className="step">4</span>Map numbers to colors</h2>
-          <div className="row">
-            <label>Preset<select value={presetId} onChange={e=>setPresetId(e.target.value)}>{presets.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
-            <button onClick={()=>{ // apply preset to inputs
-              const p=presets.find((x:any)=>x.id===presetId); if(!p) return;
-              for(const n of numbers){ const e=p.entries[String(n.number)]||p.entries[String(((n.number-1)%24)+1)]; const c=document.getElementById(`color-${n.number}`) as HTMLInputElement; const nm=document.getElementById(`name-${n.number}`) as HTMLInputElement; if(c&&e) c.value=e.hex; if(nm&&e) nm.value=e.name; }
-            }}>Apply preset</button>
-          </div>
-          <div className="palette-rows">
-            {numbers.map((n:any)=>{
-              const e=preset?.entries?.[String(n.number)] || {hex:"#CCCCCC",name:`Color ${n.number}`};
-              return <div className="palette-row" key={n.number}>
-                <b style={{minWidth:90}}>Number {n.number}</b>
-                <span className="hint">{n.count} regions</span>
-                <input id={`color-${n.number}`} type="color" defaultValue={e.hex} />
-                <input id={`name-${n.number}`} type="text" defaultValue={e.name} style={{flex:1}} />
-              </div>;
-            })}
-          </div>
-          <div className="row"><button onClick={savePalette}>Save palette</button><button className="primary" onClick={finalize}>Finalize template</button></div>
-        </section>}
-
-        {template && <section className="card">
-          <h2><span className="step">5</span>Template ready</h2>
-          <p>Template #{template.id} · {template.regions?.length} regions · {Object.keys(template.number_to_color||{}).length} colors</p>
-          <img className="preview" src={`${API}${template.urls.export}`} alt="Template export" />
-          <p><a href={`${API}${template.urls.label}`} download="label.png">Download RGB label raster</a></p>
-        </section>}
+        {template && <TemplateSection template={template} />}
       </main>
-      {toast && <div className={`toast ${toast.kind||""}`}>{toast.msg}</div>}
+      {toast && <div className={`toast ${toast.kind || ""}`}>{toast.msg}</div>}
     </>
   );
 }
