@@ -155,7 +155,8 @@ def persist_scan_result(
             suggestion = None
         conn.execute(
             "INSERT INTO tokens(scan_id, token_no, bbox_json, crop_key, raster_id, "
-            "suggestion, confidence, label_source, label) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "suggestion, confidence, label_source, label, label_manual) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
             (
                 scan_id,
                 token["token_id"],
@@ -193,6 +194,12 @@ def _token_row(row: sqlite3.Row) -> dict:
     token = dict(row)
     token["bbox"] = _load(token["bbox_json"])
     del token["bbox_json"]
+    token["label_state"] = (
+        "manual" if token.get("label_manual")
+        else ("auto" if token.get("label") is not None else "needs-review")
+    )
+    conf = float(token.get("confidence") or 0)
+    token["confidence_band"] = "high" if conf >= 0.85 else ("medium" if conf >= 0.6 else "low")
     return token
 
 
@@ -224,6 +231,7 @@ def list_clusters(conn: sqlite3.Connection, scan_id: int) -> list[dict]:
                 "size": len(members),
                 "confidence": max((m["confidence"] for m in members), default=0.0),
                 "label_sources": sorted({m["label_source"] for m in members if m["label_source"]}),
+                "label_manual_count": sum(1 for m in members if m.get("label_manual")),
                 "medoid_key": members[0]["crop_key"],
                 "needs_review": cluster_id == 0,
                 "tokens": members,
@@ -251,7 +259,8 @@ def set_cluster_label(
     _get_cluster(conn, scan_id, cluster_id)
     where, params = _cluster_where(cluster_id)
     conn.execute(
-        f"UPDATE tokens SET label = ? WHERE scan_id = ? AND {where}", (label, scan_id, *params)
+        f"UPDATE tokens SET label = ?, label_source = 'manual', label_manual = 1 "
+        f"WHERE scan_id = ? AND {where}", (label, scan_id, *params)
     )
     recompute_region_numbers(conn, scan_id)
     return _get_cluster(conn, scan_id, label)
@@ -259,7 +268,8 @@ def set_cluster_label(
 
 def set_token_label(conn: sqlite3.Connection, scan_id: int, token_id: int, label: int) -> dict:
     cur = conn.execute(
-        "UPDATE tokens SET label = ? WHERE scan_id = ? AND id = ?", (label, scan_id, token_id)
+        "UPDATE tokens SET label = ?, label_source = 'manual', label_manual = 1 "
+        "WHERE scan_id = ? AND id = ?", (label, scan_id, token_id)
     )
     if cur.rowcount == 0:
         raise NotFoundError(f"token {token_id} not found in scan {scan_id}")

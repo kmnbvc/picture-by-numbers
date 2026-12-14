@@ -169,9 +169,17 @@ def test_token_relabel_and_preset_palette(client: TestClient):
     scan = ready_scan(client)
     clusters = client.get(f"/v1/scans/{scan['id']}/clusters").json()["clusters"]
     token_id = clusters[0]["tokens"][0]["id"]
-    assert client.patch(
+    patched_token = client.patch(
         f"/v1/scans/{scan['id']}/tokens/{token_id}", json={"label": 7}
-    ).status_code == 200
+    )
+    assert patched_token.status_code == 200
+    token_body = patched_token.json()
+    assert token_body["label"] == 7
+    assert token_body["label_source"] == "manual"
+    assert token_body["label_state"] == "manual"
+    clusters_after = client.get(f"/v1/scans/{scan['id']}/clusters").json()["clusters"]
+    manual_cluster = next(c for c in clusters_after if c["id"] == 7)
+    assert manual_cluster["label_manual_count"] >= 1
 
     patched = client.post(
         f"/v1/scans/{scan['id']}/palette", json={"paletteId": "acrylic-24"}

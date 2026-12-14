@@ -24,6 +24,59 @@ function clampPoint(p: Point, w: number, h: number): Point {
   return { x: Math.min(w - 1, Math.max(0, p.x)), y: Math.min(h - 1, Math.max(0, p.y)) };
 }
 
+// Try preferred camera settings first, then progressively simpler constraints.
+// Some browsers report NotFoundError for high-resolution/environment requests
+// even when a basic camera stream would work.
+const CAMERA_CONSTRAINTS: MediaStreamConstraints[] = [
+  { video: { facingMode: { ideal: "environment" }, width: { ideal: 2560 }, height: { ideal: 1920 } }, audio: false },
+  { video: { facingMode: { ideal: "environment" } }, audio: false },
+  { video: true, audio: false },
+];
+
+async function openCameraStream(): Promise<MediaStream> {
+  let lastError: any = null;
+  for (const constraints of CAMERA_CONSTRAINTS) {
+    try {
+      return await navigator.mediaDevices.getUserMedia(constraints);
+    } catch (err: any) {
+      lastError = err;
+      // Permission/secure-context errors will not be fixed by changing constraints.
+      if (err?.name === "NotAllowedError" || err?.name === "SecurityError") throw err;
+      // NotFoundError / OverconstrainedError: retry with simpler constraints.
+    }
+  }
+  throw lastError || new Error("Could not start camera.");
+}
+
+async function cameraErrorMessage(err: any): Promise<string> {
+  let videoInputs = 0;
+  try {
+    videoInputs = (await navigator.mediaDevices.enumerateDevices())
+      .filter((device) => device.kind === "videoinput").length;
+  } catch {
+    // Device enumeration can be blocked; keep a generic message below.
+  }
+
+  if (err?.name === "NotAllowedError") {
+    return "Camera permission was denied. Allow camera access in your browser settings, or choose a photo file instead.";
+  }
+  if (err?.name === "NotFoundError") {
+    return videoInputs
+      ? "No usable camera was found. Connect/enable a camera, or choose a photo file instead."
+      : "No camera is available on this device/browser. Choose a photo file instead.";
+  }
+  if (err?.name === "NotReadableError") {
+    return "The camera is already in use or unavailable. Close other apps using it, or choose a photo file instead.";
+  }
+  if (err?.name === "OverconstrainedError") {
+    return "This camera cannot provide the requested video settings. Try again, or choose a photo file instead.";
+  }
+  if (err?.name === "SecurityError") {
+    return "Camera access requires HTTPS or localhost. Open the app over HTTPS/localhost, or choose a photo file instead.";
+  }
+  return `${err?.message || "Could not start the camera."} Choose a photo file instead.`;
+}
+
 async function api(path: string, options: RequestInit = {}) {
   const res = await fetch(`${API}${path}`, { credentials: "include", ...options });
   const text = await res.text();
@@ -80,6 +133,9 @@ export default function Home() {
   const [file, setFile] = useState<File | null>(null);
   const [scan, setScan] = useState<Scan | null>(null);
   const [clusters, setClusters] = useState<Cluster[]>([]);
+  const [tokens, setTokens] = useState<any[]>([]);
+  const [tokenFilter, setTokenFilter] = useState<"all" | "low" | "needs-review">("needs-review");
+  const [expandedClusters, setExpandedClusters] = useState<Set<number>>(new Set());
   const [regions, setRegions] = useState<Region[]>([]);
   const [numbers, setNumbers] = useState<any[]>([]);
   const [presets, setPresets] = useState<any[]>([]);
@@ -180,15 +236,14 @@ export default function Home() {
   async function startCamera() {
     setCameraError(null);
     if (!navigator.mediaDevices?.getUserMedia) {
-      const msg = "Camera access is not available in this browser/context.";
-      setCameraError(msg); showToast(msg, "error"); return;
+      const msg = "Camera access requires HTTPS/localhost and a browser with getUserMedia support. Choose a photo file instead.";
+      setCameraError(msg);
+      showToast(msg, "error");
+      return;
     }
     try {
       stopCamera();
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" }, width: { ideal: 2560 }, height: { ideal: 1920 } },
-        audio: false,
-      });
+      const stream = await openCameraStream();
       streamRef.current = stream;
       const video = videoRef.current;
       if (!video) throw new Error("Video element not ready");
@@ -197,9 +252,9 @@ export default function Home() {
       setCameraOn(true);
       sampleLiveQuality();
       liveTimerRef.current = setInterval(sampleLiveQuality, 700);
-    } catch (e: any) {
+    } catch (err: any) {
       stopCamera();
-      const msg = e?.name === "NotAllowedError" ? "Camera permission was denied." : (e?.message || "Could not start camera.");
+      const msg = await cameraErrorMessage(err);
       setCameraError(msg);
       showToast(msg, "error");
     }
@@ -229,8 +284,12 @@ export default function Home() {
     if (s.status === "queued" || s.status === "running") {
       pollRef.current = setTimeout(() => refreshScan(scanId), 1000);
     } else if (s.status === "ready") {
-      const [c, r] = await Promise.all([api(`/v1/scans/${scanId}/clusters`), api(`/v1/scans/${scanId}/regions`)]);
-      setClusters(c.clusters || []); setRegions(r.regions || []); setNumbers(r.numbers || []);
+      const [c, t, r] = await Promise.all([
+        api(`/v1/scans/${scanId}/clusters`),
+        api(`/v1/scans/${scanId}/tokens`),
+        api(`/v1/scans/${scanId}/regions`),
+      ]);
+      setClusters(c.clusters || []); setTokens(t.tokens || []); setRegions(r.regions || []); setNumbers(r.numbers || []);
       // load label raster for fast hit testing
       const labelImg = new Image();
       labelImg.crossOrigin = "anonymous";
@@ -369,11 +428,44 @@ export default function Home() {
     showToast(`Region ${updated.raster_id} set to ${label}`, "ok");
   }
 
+  async function refreshReview() {
+    if (!scan) return;
+    const [c, t, r, s] = await Promise.all([
+      api(`/v1/scans/${scan.id}/clusters`),
+      api(`/v1/scans/${scan.id}/tokens`),
+      api(`/v1/scans/${scan.id}/regions`),
+      api(`/v1/scans/${scan.id}`),
+    ]);
+    setClusters(c.clusters||[]); setTokens(t.tokens||[]); setRegions(r.regions||[]); setNumbers(r.numbers||[]); setScan(s);
+  }
+
   async function applyCluster(clusterId:number, value:string) {
     const label = Number(value); if (!label) return;
-    await api(`/v1/scans/${scan.id}/clusters/${clusterId}`, {method:"PATCH", headers:{"Content-Type":"application/json"}, body: JSON.stringify({label})});
-    const [c,r,s] = await Promise.all([api(`/v1/scans/${scan.id}/clusters`), api(`/v1/scans/${scan.id}/regions`), api(`/v1/scans/${scan.id}`)]);
-    setClusters(c.clusters||[]); setRegions(r.regions||[]); setNumbers(r.numbers||[]); setScan(s);
+    try {
+      await api(`/v1/scans/${scan.id}/clusters/${clusterId}`, {method:"PATCH", headers:{"Content-Type":"application/json"}, body: JSON.stringify({label})});
+      await refreshReview();
+      showToast(`Cluster ${clusterId} set to ${label} (manual)`, "ok");
+    } catch (e:any) { showToast(e.message, "error"); }
+  }
+
+  async function applyToken(tokenId:number, value:string) {
+    const label = Number(value); if (!label) return;
+    try {
+      await api(`/v1/scans/${scan.id}/tokens/${tokenId}`, {method:"PATCH", headers:{"Content-Type":"application/json"}, body: JSON.stringify({label})});
+      await refreshReview();
+      showToast(`Token ${tokenId} set to ${label} (manual)`, "ok");
+    } catch (e:any) { showToast(e.message, "error"); }
+  }
+
+  function confidenceLabel(confidence: number) {
+    const pct = Math.round((confidence||0)*100);
+    return pct >= 85 ? "high" : pct >= 60 ? "medium" : "low";
+  }
+
+  function sourceBadge(token: any) {
+    if (token.label_state === "manual" || token.label_manual) return <span className="badge manual">manual</span>;
+    if (token.label_state === "needs-review" || token.label == null) return <span className="badge needs">needs review</span>;
+    return <span className="badge auto">auto · {token.label_source || "ocr"}</span>;
   }
 
   async function savePalette() {
@@ -506,6 +598,7 @@ export default function Home() {
               {selected ? <div style={{display:"grid",gap:6}}>
                 <div><span className="hint">Region</span> <b>#{selected.raster_id}</b></div>
                 <div><span className="hint">Number</span> <b>{selected.number ?? "—"}</b></div>
+                <div><span className="hint">State</span> {selected.manual ? <span className="badge manual">manual correction</span> : <span className="badge auto">auto from tokens</span>}</div>
                 <div><span className="hint">Same number highlighted</span> <b>{selectedNumber==null?"—":regions.filter(r=>r.number===selectedNumber).length}</b></div>
                 <div className="row"><label>Number<input key={selected.id} id="region-number" type="number" min={1} max={24} defaultValue={selected.number ?? ""}/></label><button className="primary" onClick={saveRegionNumber}>Save</button></div>
               </div> : <p className="hint">No region selected.</p>}
@@ -517,18 +610,72 @@ export default function Home() {
           <h2><span className="step">3</span>Review numbers</h2>
           <p className="hint">OCR suggestions are applied automatically where confident. Fix clusters/tokens here; click the image to correct specific regions.</p>
           <div className="cluster-grid">
-            {clusters.map((c:any)=> (
-              <div key={c.id} className={`cluster ${c.needs_review?"needs-review":""}`}>
+            {clusters.map((c:any)=> {
+              const expanded = expandedClusters.has(c.id);
+              const manual = c.label_manual_count > 0;
+              return <div key={c.id} className={`cluster ${c.needs_review?"needs-review":""} ${manual?"manual-cluster":""}`}>
                 <img src={`${API}${c.medoid_url}`} alt="crop" />
-                <div><b>{c.needs_review?"Needs review":`Number ${c.label}`}</b></div>
-                <div className="hint">{c.size} tokens · {(c.confidence*100).toFixed(0)}%</div>
+                <div><b>{c.needs_review?"Needs review":`Number ${c.label}`}</b> {manual ? <span className="badge manual">manual</span> : <span className="badge auto">auto</span>}</div>
+                <div className="hint">{c.size} tokens · {(c.confidence*100).toFixed(0)}% · {confidenceLabel(c.confidence)} confidence</div>
                 <div className="row">
                   <input type="number" min={1} max={24} defaultValue={c.needs_review?"":c.label} id={`cluster-${c.id}`} style={{width:76}}/>
-                  <button onClick={()=>applyCluster(c.id,(document.getElementById(`cluster-${c.id}`) as HTMLInputElement).value)}>Apply</button>
+                  <button onClick={()=>applyCluster(c.id,(document.getElementById(`cluster-${c.id}`) as HTMLInputElement).value)}>Apply to all</button>
+                  <button onClick={()=>setExpandedClusters(prev => { const next = new Set(prev); if (next.has(c.id)) next.delete(c.id); else next.add(c.id); return next; })}>
+                    {expanded ? "Hide tokens" : `Tokens (${c.tokens?.length || 0})`}
+                  </button>
                 </div>
-              </div>
-            ))}
+                {expanded && <div className="token-list">
+                  {(c.tokens || []).map((t:any) => (
+                    <div className="token-row" key={t.id}>
+                      <img src={t.crop_url} alt={`token ${t.id}`} />
+                      <div className="token-meta">
+                        <div><b>Token {t.id}</b> · region {t.raster_id || "—"}</div>
+                        <div className="hint">suggestion {t.suggestion ?? "—"} · {(t.confidence*100).toFixed(0)}% · {confidenceLabel(t.confidence)}</div>
+                        <div>{sourceBadge(t)}</div>
+                      </div>
+                      <div className="row">
+                        <input type="number" min={1} max={24} defaultValue={t.label ?? t.suggestion ?? ""} id={`token-${t.id}`} style={{width:70}}/>
+                        <button onClick={()=>applyToken(t.id,(document.getElementById(`token-${t.id}`) as HTMLInputElement).value)}>Save</button>
+                      </div>
+                    </div>
+                  ))}
+                </div>}
+              </div>;
+            })}
           </div>
+
+          {tokens.length > 0 && <div className="token-review-panel">
+            <div className="row" style={{marginBottom:10}}>
+              <b>Token-level review</b>
+              <select value={tokenFilter} onChange={e=>setTokenFilter(e.target.value as any)}>
+                <option value="needs-review">Needs review</option>
+                <option value="low">Low confidence (&lt;60%)</option>
+                <option value="all">All tokens</option>
+              </select>
+              <span className="hint">{tokens.length} tokens total</span>
+            </div>
+            <div className="token-grid">
+              {tokens.filter((t:any) => tokenFilter === "all"
+                || (tokenFilter === "low" && (t.confidence||0) < 0.6)
+                || (tokenFilter === "needs-review" && (t.label == null || t.label_state === "needs-review"))
+              ).map((t:any) => (
+                <div className="token-tile" key={t.id}>
+                  <img src={t.crop_url} alt={`token ${t.id}`} />
+                  <div className="hint">#{t.id} · {t.raster_id || "—"}</div>
+                  <div>{(t.confidence*100).toFixed(0)}% · {confidenceLabel(t.confidence)}</div>
+                  <div>{sourceBadge(t)}</div>
+                  <div className="row">
+                    <input type="number" min={1} max={24} defaultValue={t.label ?? t.suggestion ?? ""} id={`tile-token-${t.id}`} style={{width:64}}/>
+                    <button onClick={()=>applyToken(t.id,(document.getElementById(`tile-token-${t.id}`) as HTMLInputElement).value)}>Save</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+            {tokens.filter((t:any) => tokenFilter === "all"
+              || (tokenFilter === "low" && (t.confidence||0) < 0.6)
+              || (tokenFilter === "needs-review" && (t.label == null || t.label_state === "needs-review"))
+            ).length === 0 && <p className="hint">No tokens match this filter.</p>}
+          </div>}
 
           {regions.some((r:any)=>r.needs_review) && <div style={{marginTop:18, paddingTop:14, borderTop:"1px solid #e2e5ea"}}>
             <h3 style={{margin:"0 0 6px", fontSize:15}}>Regions needing a number</h3>

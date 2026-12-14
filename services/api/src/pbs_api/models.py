@@ -81,6 +81,7 @@ class Token(Base):
     confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0)
     label_source: Mapped[str] = mapped_column(Text, nullable=False, default="")
     label: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    label_manual: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
 class Region(Base):
