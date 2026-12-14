@@ -61,6 +61,7 @@ class ScanWorker:
                 self.storage.path(scan["source_key"]),
                 self.storage.path(self.storage.scan_dir_key(scan_id)),
                 self._ocr_engine(),
+                quad=scan.get("requested_quad"),
             )
             with self.db.connect() as conn:
                 service.persist_scan_result(conn, scan_id, result, self.storage)

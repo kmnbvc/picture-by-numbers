@@ -40,6 +40,7 @@ class Scan(Base):
     source_name: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(Text, nullable=False, default="queued")
     quad_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    requested_quad_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     rectified_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     label_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     outline_key: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 from contextlib import asynccontextmanager
@@ -216,9 +217,21 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
             raise HTTPException(status_code=413, detail="upload exceeds size limit")
         if not data:
             raise HTTPException(status_code=422, detail="empty upload")
-        with _db(request).connect() as conn:
-            scan = service.create_scan(conn, project_id, file.filename or "source.jpg")
-            _storage(request).write(scan["source_key"], data)
+
+        quad = None
+        quad_raw = (request.query_params.get("quad") or "").strip()
+        if quad_raw:
+            try:
+                quad = json.loads(quad_raw)
+            except Exception as exc:
+                raise HTTPException(status_code=422, detail="quad must be valid JSON") from exc
+
+        try:
+            with _db(request).connect() as conn:
+                scan = service.create_scan(conn, project_id, file.filename or "source.jpg", quad=quad)
+                _storage(request).write(scan["source_key"], data)
+        except service.StateError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return scan
 
     @app.get("/v1/scans/{scan_id}", dependencies=auth)

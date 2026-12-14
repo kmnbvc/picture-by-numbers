@@ -1,3 +1,4 @@
+import json
 import cv2
 import numpy as np
 from fastapi.testclient import TestClient
@@ -8,14 +9,18 @@ from pbs_spike.synth import generate_sample
 from pbs_api import service
 
 
-def upload_canvas(client: TestClient) -> dict:
-    project = client.post("/v1/projects", json={"title": "Test kit"}).json()
+def _canvas_bytes() -> bytes:
     photo, _ = generate_sample("api-test", width=900, height=1200, grid=(4, 5), k=12, seed=9)
     ok, encoded = cv2.imencode(".jpg", photo)
     assert ok
+    return encoded.tobytes()
+
+
+def upload_canvas(client: TestClient) -> dict:
+    project = client.post("/v1/projects", json={"title": "Test kit"}).json()
     response = client.post(
         f"/v1/projects/{project['id']}/scans",
-        files={"file": ("canvas.jpg", encoded.tobytes(), "image/jpeg")},
+        files={"file": ("canvas.jpg", _canvas_bytes(), "image/jpeg")},
     )
     assert response.status_code == 202, response.text
     return response.json()
@@ -245,3 +250,30 @@ def test_readyz_reports_pending_migrations(client: TestClient):
     body = response.json()
     assert body["ok"] is False
     assert body["checks"]["migrations"]["pending"] == ["0001_initial_schema"]
+
+def test_upload_scan_accepts_manual_quad(client: TestClient):
+    project = client.post("/v1/projects", json={"title": "quad"}).json()
+    quad = [[10, 10], [630, 10], [630, 470], [10, 470]]
+    response = client.post(
+        f"/v1/projects/{project['id']}/scans?quad={json.dumps(quad)}",
+        files={"file": ("canvas.jpg", _canvas_bytes(), "image/jpeg")},
+    )
+    assert response.status_code == 202, response.text
+    scan = response.json()
+    assert scan["requested_quad"] == [[10.0, 10.0], [630.0, 10.0], [630.0, 470.0], [10.0, 470.0]]
+
+    assert drain_queue(client) == 1
+    ready = client.get(f"/v1/scans/{scan['id']}").json()
+    assert ready["status"] == "ready"
+    assert ready["quality"]["quad_source"] == "manual"
+    assert ready["quad"] == [[10.0, 10.0], [630.0, 10.0], [630.0, 470.0], [10.0, 470.0]]
+
+
+def test_upload_scan_rejects_invalid_quad(client: TestClient):
+    project = client.post("/v1/projects", json={"title": "bad quad"}).json()
+    response = client.post(
+        f"/v1/projects/{project['id']}/scans?quad={json.dumps([[1,2],[3,4]])}",
+        files={"file": ("canvas.jpg", _canvas_bytes(), "image/jpeg")},
+    )
+    assert response.status_code == 422
+    assert "4" in response.json()["detail"]

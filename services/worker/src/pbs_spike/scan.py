@@ -26,6 +26,7 @@ from .ocr import DigitOCR
 from .rectify import detect_canvas_quad, rectify
 from .recognize import recognize
 from .segment import segment
+from .geometry import order_points
 
 
 class ScanError(ValueError):
@@ -47,6 +48,17 @@ def _write_crop(path: Path, crop: np.ndarray) -> None:
     cv2.imwrite(str(path), img)
 
 
+def _normalize_requested_quad(quad: Any) -> np.ndarray:
+    pts = np.array(quad, dtype=np.float32)
+    if pts.shape != (4, 2):
+        raise ScanError("requested quad must contain 4 [x, y] points")
+    if not np.all(np.isfinite(pts)):
+        raise ScanError("requested quad contains invalid coordinates")
+    if abs(float(cv2.contourArea(pts))) < 100:
+        raise ScanError("requested quad is too small")
+    return order_points(pts)
+
+
 def run_scan(
     source: str | Path,
     out_dir: str | Path,
@@ -54,12 +66,16 @@ def run_scan(
     *,
     k: int = MAX_NUMBERS,
     size: tuple[int, int] | None = None,
+    quad: Any | None = None,
 ) -> dict[str, Any]:
     """Rectify, segment and recognize one uploaded canvas.
 
     ``out_dir`` receives ``rectified.png``, ``label.png`` (RGB-encoded region
     IDs), ``outline.png`` and ``tokens/<id>.png``. Relative artifact keys in the
     result are meant to be resolved against ``out_dir`` by the caller.
+
+    Pass ``quad`` (4 source-image points) to bypass auto-detection (manual
+    4-corner adjustment fallback).
     """
     source = Path(source)
     out_dir = Path(out_dir)
@@ -69,14 +85,19 @@ def run_scan(
     if photo is None:
         raise ScanError(f"cannot read image: {source.name}")
 
-    quad = detect_canvas_quad(photo)
-    if quad is None:
-        raise ScanError("canvas quad not detected")
-    chosen_size = size or _canonical_size(quad)
+    requested_quad = quad is not None
+    if requested_quad:
+        quad_pts = _normalize_requested_quad(quad)
+    else:
+        quad_pts = detect_canvas_quad(photo)
+        if quad_pts is None:
+            raise ScanError("canvas quad not detected")
+    chosen_size = size or _canonical_size(quad_pts)
 
-    rect = rectify(photo, size=chosen_size, quad=quad)
+    rect = rectify(photo, size=chosen_size, quad=quad_pts)
     quality = dict(rect["quality"])
     quality["quad_detected"] = True
+    quality["quad_source"] = "manual" if requested_quad else "auto"
     segmentation = segment(rect["image"])
     recognition = recognize(rect["image"], segmentation, k=k, ocr=ocr)
 
@@ -123,7 +144,7 @@ def run_scan(
         "width": chosen_size[0],
         "height": chosen_size[1],
         "quality": quality,
-        "quad": [[round(float(v), 2) for v in point] for point in quad],
+        "quad": [[round(float(v), 2) for v in point] for point in quad_pts],
         "artifacts": {
             "rectified": "rectified.png",
             "label": "label.png",

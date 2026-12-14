@@ -10,6 +10,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
 from PIL import Image
 from pbs_spike.config import MAX_NUMBERS
@@ -59,15 +60,38 @@ def list_projects(conn: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in conn.execute("SELECT * FROM projects ORDER BY id DESC")]
 
 
+def _normalize_quad(quad: Any) -> list[list[float]]:
+    if not isinstance(quad, list) or len(quad) != 4:
+        raise StateError("quad must be a list of 4 [x, y] points")
+    out: list[list[float]] = []
+    for point in quad:
+        if not isinstance(point, (list, tuple)) or len(point) != 2:
+            raise StateError("quad points must be [x, y] pairs")
+        try:
+            x, y = float(point[0]), float(point[1])
+        except (TypeError, ValueError) as exc:
+            raise StateError("quad points must be numeric") from exc
+        if not (np.isfinite(x) and np.isfinite(y)):
+            raise StateError("quad points must be finite numbers")
+        out.append([round(x, 2), round(y, 2)])
+    # Basic sanity: non-degenerate area
+    pts = np.array(out, dtype=np.float32)
+    area = abs(float(cv2.contourArea(pts)))
+    if area < 100:
+        raise StateError("quad is too small or degenerate")
+    return out
+
+
 def create_scan(
-    conn: sqlite3.Connection, project_id: int, source_name: str
+    conn: sqlite3.Connection, project_id: int, source_name: str, quad: Any | None = None
 ) -> dict:
     get_project(conn, project_id)
     now = utc_now()
+    requested_quad_json = _dump(_normalize_quad(quad)) if quad is not None else None
     cur = conn.execute(
-        "INSERT INTO scans(project_id, source_key, source_name, status, created_at, updated_at) "
-        "VALUES (?, '', ?, 'queued', ?, ?)",
-        (project_id, source_name, now, now),
+        "INSERT INTO scans(project_id, source_key, source_name, status, quad_json, requested_quad_json, created_at, updated_at) "
+        "VALUES (?, '', ?, 'queued', NULL, ?, ?, ?)",
+        (project_id, source_name, requested_quad_json, now, now),
     )
     scan_id = int(cur.lastrowid)
     conn.execute(
@@ -84,6 +108,7 @@ def get_scan(conn: sqlite3.Connection, scan_id: int) -> dict:
     scan = dict(row)
     scan["quality"] = _load(scan["quality_json"])
     scan["quad"] = _load(scan["quad_json"])
+    scan["requested_quad"] = _load(scan.get("requested_quad_json"))
     return scan
 
 

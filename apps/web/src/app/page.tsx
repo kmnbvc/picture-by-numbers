@@ -6,8 +6,23 @@ type Scan = any;
 type Region = any;
 type Cluster = any;
 type Gate = { width: number; height: number; blurVariance: number; glareRatio: number; ok: boolean };
+type Point = { x: number; y: number };
 
 const API = process.env.NEXT_PUBLIC_API_BASE || "";
+
+function defaultQuad(w: number, h: number): Point[] {
+  const m = Math.round(Math.min(w, h) * 0.06);
+  return [
+    { x: m, y: m },
+    { x: w - m, y: m },
+    { x: w - m, y: h - m },
+    { x: m, y: h - m },
+  ];
+}
+
+function clampPoint(p: Point, w: number, h: number): Point {
+  return { x: Math.min(w - 1, Math.max(0, p.x)), y: Math.min(h - 1, Math.max(0, p.y)) };
+}
 
 async function api(path: string, options: RequestInit = {}) {
   const res = await fetch(`${API}${path}`, { credentials: "include", ...options });
@@ -78,6 +93,11 @@ export default function Home() {
   const [liveGate, setLiveGate] = useState<Gate | null>(null);
   const [cameraOn, setCameraOn] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [fileUrl, setFileUrl] = useState<string | null>(null);
+  const [quadPoints, setQuadPoints] = useState<Point[] | null>(null);
+  const [quadImageSize, setQuadImageSize] = useState<{w:number;h:number} | null>(null);
+  const [showQuadEditor, setShowQuadEditor] = useState(false);
+  const [quadDragIdx, setQuadDragIdx] = useState<number | null>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const labelRef = useRef<ImageData | null>(null);
@@ -86,6 +106,8 @@ export default function Home() {
   const liveCanvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const liveTimerRef = useRef<any>(null);
+  const quadImgRef = useRef<HTMLImageElement>(null);
+  const fileUrlRef = useRef<string | null>(null);
 
   const showToast = (msg: string, kind?: string) => { setToast({msg,kind}); setTimeout(()=>setToast(null), 4000); };
   const selectedRegions = useMemo(() => selectedNumber == null ? (selected ? [selected] : []) : regions.filter(r => r.number === selectedNumber), [regions, selected, selectedNumber]);
@@ -96,7 +118,22 @@ export default function Home() {
     if (pollRef.current) clearTimeout(pollRef.current);
     if (liveTimerRef.current) clearInterval(liveTimerRef.current);
     if (streamRef.current) streamRef.current.getTracks().forEach(t => t.stop());
+    if (fileUrlRef.current) URL.revokeObjectURL(fileUrlRef.current);
   }, []);
+
+  function setSelectedFile(f: File | null) {
+    setFile(f);
+    if (fileUrlRef.current) { URL.revokeObjectURL(fileUrlRef.current); fileUrlRef.current = null; }
+    if (f) {
+      const url = URL.createObjectURL(f);
+      fileUrlRef.current = url;
+      setFileUrl(url);
+    } else {
+      setFileUrl(null);
+      setQuadPoints(null);
+      setQuadImageSize(null);
+    }
+  }
 
   async function runCaptureGate(f: File) {
     const url = URL.createObjectURL(f);
@@ -109,6 +146,13 @@ export default function Home() {
       const d = drawBitmapToCanvas(ctx, img, img.naturalWidth, img.naturalHeight);
       const result = analyzeImageData(d.data, d.width, d.height, img.naturalWidth, img.naturalHeight);
       setGate(result);
+      // Initialize manual quad editor to image corners (user can adjust before upload).
+      setQuadPoints((prev) => {
+        // Keep existing points if they belong to same image dimensions and user already adjusted.
+        if (prev && quadImageSize && quadImageSize.w === img.naturalWidth && quadImageSize.h === img.naturalHeight) return prev;
+        return defaultQuad(img.naturalWidth, img.naturalHeight);
+      });
+      setQuadImageSize({ w: img.naturalWidth, h: img.naturalHeight });
       return result;
     } finally {
       URL.revokeObjectURL(url);
@@ -174,9 +218,9 @@ export default function Home() {
     const blob: Blob | null = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.95));
     if (!blob) { showToast("Could not capture photo.", "error"); return; }
     const captured = new File([blob], `capture-${Date.now()}.jpg`, { type: "image/jpeg" });
-    setFile(captured);
+    setSelectedFile(captured);
     await runCaptureGate(captured);
-    showToast("Photo captured. Review quality, then upload & scan.", "ok");
+    showToast("Photo captured. Review quality / adjust corners if needed, then upload & scan.", "ok");
   }
 
   async function refreshScan(scanId: number) {
@@ -225,14 +269,60 @@ export default function Home() {
 
   useEffect(() => { if (scan?.status==="ready") drawOverlay(scan, regions, selected?.raster_id ?? null, selectedNumber); }, [scan, regions, selected, selectedNumber]);
 
+  function localPointFromQuadEvent(e: React.PointerEvent) {
+    const img = quadImgRef.current!;
+    const rect = img.getBoundingClientRect();
+    const w = quadImageSize?.w || img.naturalWidth;
+    const h = quadImageSize?.h || img.naturalHeight;
+    return clampPoint({
+      x: (e.clientX - rect.left) * (w / rect.width),
+      y: (e.clientY - rect.top) * (h / rect.height),
+    }, w, h);
+  }
+
+  function onQuadPointerDown(e: React.PointerEvent) {
+    if (!quadPoints || !quadImageSize) return;
+    const p = localPointFromQuadEvent(e);
+    let best = -1;
+    let bestDist = Infinity;
+    for (let i = 0; i < quadPoints.length; i++) {
+      const dx = quadPoints[i].x - p.x;
+      const dy = quadPoints[i].y - p.y;
+      const d = Math.sqrt(dx * dx + dy * dy);
+      if (d < bestDist) { bestDist = d; best = i; }
+    }
+    // Only grab if reasonably close (in image pixels) to avoid accidental moves.
+    const threshold = Math.max(30, Math.min(quadImageSize.w, quadImageSize.h) * 0.05);
+    if (best >= 0 && bestDist <= threshold) {
+      setQuadDragIdx(best);
+      (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    }
+  }
+
+  function onQuadPointerMove(e: React.PointerEvent) {
+    if (quadDragIdx == null || !quadPoints || !quadImageSize) return;
+    const p = localPointFromQuadEvent(e);
+    setQuadPoints(quadPoints.map((pt, i) => i === quadDragIdx ? p : pt));
+  }
+
+  function onQuadPointerUp(e: React.PointerEvent) {
+    if (quadDragIdx != null) {
+      setQuadDragIdx(null);
+      (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
+    }
+  }
+
   async function onUpload() {
     if (!file) return showToast("Choose or capture a photo first", "error");
-    const g = await runCaptureGate(file);
+    const g = gate || await runCaptureGate(file);
     if (!g.ok) showToast("Capture quality looks low; upload will still work, but results may need review.", "error");
     try {
       const project = await api("/v1/projects", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({title})});
       const form = new FormData(); form.append("file", file);
-      const s = await api(`/v1/projects/${project.id}/scans`, {method:"POST", body: form});
+      const quadParam = (showQuadEditor && quadPoints && quadPoints.length === 4)
+        ? `?quad=${encodeURIComponent(JSON.stringify(quadPoints.map(p => [Math.round(p.x), Math.round(p.y)])))}`
+        : "";
+      const s = await api(`/v1/projects/${project.id}/scans${quadParam}`, {method:"POST", body: form});
       setScan(s); setClusters([]); setRegions([]); setNumbers([]); setTemplate(null); setSelected(null); setSelectedNumber(null);
       refreshScan(s.id);
     } catch (e:any) { showToast(e.message, "error"); }
@@ -330,7 +420,7 @@ export default function Home() {
           <p className="hint">Use your camera for live quality feedback, or pick an existing photo. Quality checks run on the client before upload.</p>
           <div className="row">
             <label>Project title<input value={title} onChange={e=>setTitle(e.target.value)} maxLength={120}/></label>
-            <label>Canvas photo<input type="file" accept=".jpg,.jpeg,.png,.webp" onChange={async e=>{const f=e.target.files?.[0]||null; setFile(f); if(f) await runCaptureGate(f);}}/></label>
+            <label>Canvas photo<input type="file" accept=".jpg,.jpeg,.png,.webp" onChange={async e=>{const f=e.target.files?.[0]||null; setSelectedFile(f); if(f) { await runCaptureGate(f); }}}/></label>
             <button className="primary" onClick={onUpload}>Upload &amp; scan</button>
           </div>
 
@@ -353,6 +443,44 @@ export default function Home() {
           </div>
 
           <GateStatus g={gate} label="Selected/captured photo" />
+
+          {fileUrl && quadPoints && quadImageSize && (
+            <div className="quad-block">
+              <div className="row" style={{marginBottom:10}}>
+                <label style={{display:"flex",gap:8,alignItems:"center"}}>
+                  <input type="checkbox" checked={showQuadEditor} onChange={e=>setShowQuadEditor(e.target.checked)} />
+                  Use manual 4-corner quad (fallback / adjustment)
+                </label>
+                <button onClick={()=>setQuadPoints(defaultQuad(quadImageSize.w, quadImageSize.h))}>Reset corners</button>
+                <span className="hint">{showQuadEditor ? "Drag the 4 corner handles to match the canvas. This quad will be sent with upload." : "Auto-detect will be used on upload. Enable this if detection fails or is inaccurate."}</span>
+              </div>
+              <div className="quad-editor">
+                <div className="quad-stage"
+                  onPointerDown={showQuadEditor ? onQuadPointerDown : undefined}
+                  onPointerMove={showQuadEditor ? onQuadPointerMove : undefined}
+                  onPointerUp={showQuadEditor ? onQuadPointerUp : undefined}
+                  onPointerLeave={showQuadEditor ? onQuadPointerUp : undefined}
+                >
+                  <img ref={quadImgRef} src={fileUrl} alt="Selected canvas" className="quad-image" draggable={false} />
+                  <svg className="quad-svg" viewBox={`0 0 ${quadImageSize.w} ${quadImageSize.h}`} preserveAspectRatio="none">
+                    <polygon
+                      points={quadPoints.map(p=>`${p.x},${p.y}`).join(" ")}
+                      fill={showQuadEditor ? "rgba(51,88,212,0.10)" : "rgba(120,120,120,0.05)"}
+                      stroke={showQuadEditor ? "#3358d4" : "#999"}
+                      strokeWidth={Math.max(2, quadImageSize.w / 400)}
+                    />
+                    {quadPoints.map((p, i) => (
+                      <g key={i}>
+                        <circle cx={p.x} cy={p.y} r={Math.max(10, quadImageSize.w / 120)} fill={showQuadEditor ? "#fff" : "#eee"} stroke={showQuadEditor ? "#3358d4" : "#999"} strokeWidth={Math.max(2, quadImageSize.w / 500)} />
+                        <text x={p.x} y={p.y} textAnchor="middle" dominantBaseline="central" fontSize={Math.max(10, quadImageSize.w / 140)} fill={showQuadEditor ? "#3358d4" : "#777"} style={{userSelect:"none"}}>{i+1}</text>
+                      </g>
+                    ))}
+                  </svg>
+                </div>
+              </div>
+              <p className="hint" style={{marginTop:8}}>Corner order: 1 top-left, 2 top-right, 3 bottom-right, 4 bottom-left.</p>
+            </div>
+          )}
         </section>
 
         {scan && <section className="card">

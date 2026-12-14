@@ -26,4 +26,9 @@ button{cursor:pointer;font-weight:600;background:#f3f5f8} button.primary{backgro
 .camera-block{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
 .camera-grid{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:16px;align-items:start;margin-top:12px}
 .camera-video{width:100%;max-height:420px;background:#111;border:1px solid var(--line);border-radius:10px;object-fit:contain;display:block}
+.quad-block{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
+.quad-editor{border:1px solid var(--line);border-radius:10px;background:#fafafa;overflow:auto;max-height:70vh}
+.quad-stage{position:relative;display:inline-block;min-width:min(100%,420px);line-height:0;touch-action:none}
+.quad-image{display:block;max-width:100%;height:auto;user-select:none}
+.quad-svg{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair}
 @media (max-width:900px){.viewer{grid-template-columns:1fr}.camera-grid{grid-template-columns:1fr}}
