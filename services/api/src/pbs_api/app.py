@@ -1,4 +1,4 @@
-"""FastAPI app for the M1 scan vertical slice."""
+"""FastAPI app for Picture by Numbers."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
-from fastapi.staticfiles import StaticFiles
 
 from . import service
 from .config import Settings
@@ -20,8 +19,6 @@ from .palettes import PRESETS
 from .schemas import LabelPatch, PaletteRequest, ProjectCreate
 from .storage import ALLOWED_SUFFIXES, Storage
 from .worker import ScanWorker
-
-WEB_DIR = Path(__file__).resolve().parent / "web"
 
 
 def _db(request: Request) -> Database:
@@ -98,7 +95,7 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
                 thread.join(timeout=3)
 
     app = FastAPI(
-        title="Picture by Numbers — M1 scan slice",
+        title="Picture by Numbers API",
         version="0.1.0",
         description="Upload a canvas photo, review number clusters, map a palette, finalize a template.",
         lifespan=lifespan,
@@ -150,7 +147,7 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
         response.delete_cookie("pbs_auth")
         return response
 
-    # --- health / UI -------------------------------------------------------
+    # --- health ------------------------------------------------------------
 
     @app.get("/healthz")
     def healthz() -> dict:
@@ -176,10 +173,6 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
             "db": db_status,
             "migrations": migrations,
         }
-
-    @app.get("/", include_in_schema=False)
-    def index() -> FileResponse:
-        return FileResponse(WEB_DIR / "index.html")
 
     # --- projects and uploads ---------------------------------------------
 
@@ -412,7 +405,6 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
             template = service.get_template(conn, template_id)
         return _file(_storage(request), template["export_key"], "image/png")
 
-    app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
     return app
 
 

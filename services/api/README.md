@@ -1,12 +1,12 @@
-# M1 spike — scan vertical slice
+# Picture by Numbers API
 
-A runnable end-to-end slice of the M1 roadmap: **upload → async worker → cluster
+FastAPI service for the scan flow: **upload → async worker → cluster/token/region
 review → palette mapping → template creation**. It reuses the M0 CV pipeline
-(`pbs_spike.scan.run_scan`) and adds persistence, a job queue and a small
-no-build web UI.
+(`pbs_spike.scan.run_scan`) and adds persistence, a job queue, and the API used by
+the Next.js web app (`apps/web`).
 
-The production stack in the root README (Next.js, Postgres, Konva) is *not* part
-of this spike. SQLite and plain HTML/JS keep it runnable on one Python 3.12 host.
+The API can run locally with SQLite (default) or in the Docker/Postgres stack.
+
 
 ## Setup
 
@@ -19,7 +19,7 @@ python3.12 -m pip install -e services/worker -e 'services/api[dev]'
 ## Run
 
 ```bash
-# Web app + in-process worker (default OCR backend: PaddleOCR via pbs_spike)
+# API + in-process worker (default OCR backend: PaddleOCR via pbs_spike)
 pbs-api
 
 # Fast demo with no OCR (all tokens go to the review bucket)
@@ -30,9 +30,8 @@ PBS_WORKER=0 pbs-api
 pbs-worker
 ```
 
-Open <http://127.0.0.1:8000>. The UI walks through five steps: upload, scan
-status, cluster/token/region review, palette mapping and template preview.
-Region review handles the cases where no labelled token lands inside a region.
+The API listens on <http://127.0.0.1:8000> (`/docs` for OpenAPI). Use the Next.js
+web app in `apps/web` as the UI (or the Docker Compose stack in `infra/`).
 
 Environment variables:
 
@@ -110,10 +109,10 @@ does not download OCR models.
 
 ## Limitations
 
-- No capture gate/corner dragging UI yet (M3); quad detection is the M0 detector.
-- No Konva coloring canvas, fills, undo/redo or autosave (M2). The `fills` table
+- The Next.js UI is the primary client; the old bundled static review UI was retired.
+- No Konva coloring canvas, fills, undo/redo or autosave yet (M2). The `fills` table
   exists but is unused.
-- One worker thread (or one separate process) backed by SQLite; not the
-  Postgres deployment described in the root README.
-- Token crops are 32×32 normalized images upscaled for display; the review UI
-  focuses on the unlabelled bucket rather than shape-cluster purity.
+- SQLite + single worker remains the simple local mode; Postgres/Docker is the
+  deployment path described in the root README.
+- Token crops are 32×32 normalized images upscaled for display; review ergonomics
+  can still be improved on real scans.

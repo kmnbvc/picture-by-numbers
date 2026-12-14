@@ -219,7 +219,7 @@ GET    /v1/templates/{id}/export.png
 | Milestone | Scope |
 |---|---|
 | **M0 spike (done)** | Rectification + segmentation + token clustering on 10 synthetic canvases; 10/10 quads, 88/88 regions, 100% cluster purity on labelled tokens. PaddleOCR 3.7 is now the default backend on the pinned Python 3.12 runtime; RapidOCR is retained as an optional A/B backend. |
-| **M1 slice (done)** | Python vertical slice: multipart upload, SQLite-backed async worker, cluster/token/region review, palette mapping, template creation + a no-build web UI. See `services/api/README.md`. |
+| **M1 slice (done)** | Python vertical slice: multipart upload, SQLite-backed async worker, cluster/token/region review, palette mapping, template creation. The Next.js web app (`apps/web`) is the primary UI; see `services/api/README.md`. |
 | **M1 production (next)** | Port the slice to Next.js PWA + FastAPI/SQLAlchemy + Postgres/Alembic + Docker Compose; capture gate and auth |
 | **M2 (weeks 2–3)** | Coloring canvas: raster fills, hit-testing, fill-all, progress, autosave |
 | **M3 (week 3–4)** | Golden-set tuning, capture guidance, PWA polish, error handling |
@@ -248,9 +248,10 @@ infra/             Compose, Caddy, migrations
 
 ## Development
 
-### M1 slice (no Node/Docker/Postgres)
+### Local dev (API + web)
 
 ```bash
+# terminal 1: API (+ in-process worker)
 python3.12 -m pip install -e services/worker -e 'services/api[dev]'
 .venv/bin/pbs-api   # http://127.0.0.1:8000
 ```
@@ -258,6 +259,16 @@ python3.12 -m pip install -e services/worker -e 'services/api[dev]'
 `PBS_OCR_BACKEND=auto` (default) enables automatic digit parsing (PaddleOCR).
 Use `PBS_OCR_BACKEND=none` for a fast demo where tokens go to manual review.
 Run the worker separately with `PBS_WORKER=0 pbs-api` + `pbs-worker`.
+
+```bash
+# terminal 2: Next.js web (primary UI)
+cd apps/web
+export PATH="/usr/lib/Qwen Code Desktop/runtime/qwen-code/node/bin:$PATH"
+NEXT_PUBLIC_API_BASE=http://127.0.0.1:8000 npm install
+NEXT_PUBLIC_API_BASE=http://127.0.0.1:8000 npm run dev
+```
+
+Open <http://localhost:3000>. (The API also serves OpenAPI docs at `/docs`.)
 
 ### M1 production port (Docker Compose)
 
@@ -271,18 +282,7 @@ docker compose up --build
 This starts Caddy + Next.js web + FastAPI + worker + Postgres. The API uses
 Postgres when `PBS_DATABASE_URL` is set (SQLite remains the local default).
 
-### Next.js web (local dev)
 
-```bash
-# terminal 1
-.venv/bin/pbs-api
-
-# terminal 2
-cd apps/web
-export PATH="/usr/lib/Qwen Code Desktop/runtime/qwen-code/node/bin:$PATH"
-NEXT_PUBLIC_API_BASE=http://127.0.0.1:8000 npm install
-NEXT_PUBLIC_API_BASE=http://127.0.0.1:8000 npm run dev
-```
 
 ### Tests
 

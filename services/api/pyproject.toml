@@ -1,7 +1,7 @@
 [project]
 name = "picture-by-numbers-api"
 version = "0.1.0"
-description = "M1 scan vertical slice: FastAPI, SQLite job queue and review UI"
+description = "FastAPI service for Picture by Numbers scan/review/template flow"
 requires-python = ">=3.12,<3.13"
 dependencies = [
   "fastapi>=0.115,<1",
@@ -32,9 +32,6 @@ package-dir = { "" = "src" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
-
-[tool.setuptools.package-data]
-pbs_api = ["web/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "../worker/src"]
