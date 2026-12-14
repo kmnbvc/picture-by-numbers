@@ -193,9 +193,15 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
     @app.get("/v1/projects/{project_id}", dependencies=auth)
     def project(project_id: int, request: Request) -> dict:
         with _db(request).connect() as conn:
-            return service.get_project(conn, project_id) | {
-                "scans": service.list_scans(conn, project_id)
-            }
+            scans = service.list_scans(conn, project_id)
+            # lightweight resume info: attach template id when present
+            for scan in scans:
+                row = conn.execute(
+                    "SELECT id FROM templates WHERE scan_id = ? ORDER BY id DESC LIMIT 1",
+                    (scan["id"],),
+                ).fetchone()
+                scan["template_id"] = int(row["id"]) if row else None
+            return service.get_project(conn, project_id) | {"scans": scans}
 
     @app.post("/v1/projects/{project_id}/scans", status_code=202, dependencies=auth)
     async def upload_scan(
@@ -381,6 +387,14 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
     def finalize(scan_id: int, request: Request) -> dict:
         with _db(request).connect() as conn:
             return _decorate_template(service.finalize_scan(conn, _storage(request), scan_id))
+
+    @app.get("/v1/scans/{scan_id}/template", dependencies=auth)
+    def scan_template(scan_id: int, request: Request) -> dict:
+        with _db(request).connect() as conn:
+            template = service.get_template_for_scan(conn, scan_id)
+            if template is None:
+                raise HTTPException(status_code=404, detail="template not found for scan")
+            return _decorate_template(template)
 
     @app.get("/v1/templates/{template_id}", dependencies=auth)
     def template(template_id: int, request: Request) -> dict:

@@ -1,8 +1,26 @@
-export type Scan = any;
-export type Region = any;
-export type Cluster = any;
-export type Token = any;
-export type Preset = { id: string; name: string; entries: Record<string, { hex: string; name?: string }> };
+export type {
+  ScanStatus,
+  Project,
+  ProjectDetail,
+  Scan,
+  ScanQuality,
+  ScanUrls,
+  Region,
+  NumberSummary,
+  RegionsResponse,
+  Token,
+  Cluster,
+  ClustersResponse,
+  TokensResponse,
+  PalettePreset,
+  PaletteEntry,
+  PaletteRecord,
+  PaletteResponse,
+  Template,
+  RegionAtResponse,
+} from "@shared/api-types";
+
+export type { PalettePreset as Preset } from "@shared/api-types";
 
 export type Gate = { width: number; height: number; blurVariance: number; glareRatio: number; ok: boolean };
 export type Point = { x: number; y: number };

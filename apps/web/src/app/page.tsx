@@ -3,15 +3,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CaptureSection } from "../components/CaptureSection";
 import { PaletteSection } from "../components/PaletteSection";
+import { ProjectList } from "../components/ProjectList";
 import { ReviewSection } from "../components/ReviewSection";
 import { ScanStatusSection } from "../components/ScanStatusSection";
 import { TemplateSection } from "../components/TemplateSection";
-import { API, api } from "../lib/api";
+import { API, client } from "../lib/api";
 import { analyzeImageData, cameraErrorMessage, clampPoint, defaultQuad, drawBitmapToCanvas, openCameraStream } from "../lib/image";
-import type { Cluster, Gate, Point, Preset, Region, Scan, ToastState, Token } from "../lib/types";
+import type { Cluster, Gate, Point, Preset, ProjectDetail, Region, Scan, ToastState, Token } from "../lib/types";
 
 export default function Home() {
   const [title, setTitle] = useState("My kit");
+  const [projects, setProjects] = useState<ProjectDetail[]>([]);
+  const [selectedProjectId, setSelectedProjectId] = useState<number | null>(null);
+  const [loadingProjects, setLoadingProjects] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [scan, setScan] = useState<Scan | null>(null);
   const [clusters, setClusters] = useState<Cluster[]>([]);
@@ -51,7 +55,8 @@ export default function Home() {
   const selectedRegions = useMemo(() => selectedNumber == null ? (selected ? [selected] : []) : regions.filter(r => r.number === selectedNumber), [regions, selected, selectedNumber]);
   void selectedRegions;
 
-  useEffect(() => { api("/v1/palettes").then((p) => { setPresets(p); setPresetId(p[0]?.id || ""); }).catch(e => showToast(e.message, "error")); }, []);
+  useEffect(() => { client.listPalettes().then((p) => { setPresets(p); setPresetId(p[0]?.id || ""); }).catch(e => showToast((e as Error).message, "error")); }, []);
+  useEffect(() => { void refreshProjects(); }, []);
 
   useEffect(() => () => {
     if (pollRef.current) clearTimeout(pollRef.current);
@@ -148,30 +153,85 @@ export default function Home() {
     showToast("Photo captured. Review quality / adjust corners if needed, then upload & scan.", "ok");
   }
 
-  async function refreshScan(scanId: number) {
-    const s = await api(`/v1/scans/${scanId}`);
-    setScan(s);
-    if (s.status === "queued" || s.status === "running") {
-      pollRef.current = setTimeout(() => refreshScan(scanId), 1000);
-    } else if (s.status === "ready") {
-      const [c, t, r] = await Promise.all([
-        api(`/v1/scans/${scanId}/clusters`),
-        api(`/v1/scans/${scanId}/tokens`),
-        api(`/v1/scans/${scanId}/regions`),
-      ]);
-      setClusters(c.clusters || []); setTokens(t.tokens || []); setRegions(r.regions || []); setNumbers(r.numbers || []);
-      // load label raster for fast hit testing
+  async function refreshProjects(preferredProjectId?: number) {
+    setLoadingProjects(true);
+    try {
+      const list = await client.listProjects();
+      const details = await Promise.all(list.map((p: { id: number }) => client.getProject(p.id)));
+      setProjects(details);
+      const wanted = preferredProjectId ?? selectedProjectId ?? details[0]?.id ?? null;
+      setSelectedProjectId(wanted && details.some((p: ProjectDetail) => p.id === wanted) ? wanted : (details[0]?.id ?? null));
+    } catch (e: any) {
+      showToast(e.message, "error");
+    } finally {
+      setLoadingProjects(false);
+    }
+  }
+
+  async function loadScan(scanId: number, projectId?: number) {
+    if (pollRef.current) { clearTimeout(pollRef.current); pollRef.current = null; }
+    try {
+      const s = await client.getScan(scanId);
+      if (projectId) setSelectedProjectId(projectId);
+      setScan(s);
+      setTemplate(null);
+      setSelected(null); setSelectedNumber(null);
+      setClusters([]); setTokens([]); setRegions([]); setNumbers([]);
+      if (s.status === "ready") {
+        await loadReviewData(scanId);
+        try {
+          const t = await client.getTemplateForScan(scanId);
+          setTemplate(t);
+        } catch {
+          // no template yet
+        }
+      } else {
+        refreshScan(scanId);
+      }
+    } catch (e: any) {
+      showToast(e.message, "error");
+    }
+  }
+
+  async function loadReviewData(scanId: number) {
+    const [c, t, r] = await Promise.all([
+      client.getClusters(scanId),
+      client.getTokens(scanId),
+      client.getRegions(scanId),
+    ]);
+    setClusters(c.clusters || []); setTokens(t.tokens || []); setRegions(r.regions || []); setNumbers(r.numbers || []);
+    // load label raster for fast hit testing
+    const scanNow = await client.getScan(scanId);
+    setScan(scanNow);
+    if (scanNow.urls?.label) {
       const labelImg = new Image();
       labelImg.crossOrigin = "anonymous";
-      labelImg.src = `${API}${s.urls.label}`;
+      labelImg.src = `${API}${scanNow.urls.label}`;
       await labelImg.decode();
-      const lc = document.createElement("canvas"); lc.width=labelImg.naturalWidth; lc.height=labelImg.naturalHeight;
-      const lctx = lc.getContext("2d", {willReadFrequently:true})!;
-      lctx.drawImage(labelImg,0,0);
-      labelRef.current = lctx.getImageData(0,0,lc.width,lc.height);
-      drawOverlay(s, r.regions || [], selected?.raster_id ?? null, selectedNumber);
-    } else if (s.status === "failed") {
-      showToast(s.error || "Scan failed", "error");
+      const lc = document.createElement("canvas"); lc.width = labelImg.naturalWidth; lc.height = labelImg.naturalHeight;
+      const lctx = lc.getContext("2d", { willReadFrequently: true })!;
+      lctx.drawImage(labelImg, 0, 0);
+      labelRef.current = lctx.getImageData(0, 0, lc.width, lc.height);
+      drawOverlay(scanNow, r.regions || [], selected?.raster_id ?? null, selectedNumber);
+    }
+  }
+
+  async function refreshScan(scanId: number) {
+    try {
+      const s = await client.getScan(scanId);
+      setScan(s);
+      if (s.status === "queued" || s.status === "running") {
+        pollRef.current = setTimeout(() => refreshScan(scanId), 1000);
+      } else if (s.status === "ready") {
+        await loadReviewData(scanId);
+        try { setTemplate(await client.getTemplateForScan(scanId)); } catch { /* no template yet */ }
+        void refreshProjects();
+      } else if (s.status === "failed") {
+        showToast(s.error || "Scan failed", "error");
+        void refreshProjects();
+      }
+    } catch (e: any) {
+      showToast(e.message, "error");
     }
   }
 
@@ -196,7 +256,7 @@ export default function Home() {
     ctx.fillStyle=fill; ctx.strokeStyle=stroke; ctx.lineWidth=lw; ctx.fill(); ctx.stroke(); ctx.restore();
   }
 
-  useEffect(() => { if (scan?.status==="ready") drawOverlay(scan, regions, selected?.raster_id ?? null, selectedNumber); }, [scan, regions, selected, selectedNumber]);
+  useEffect(() => { if (scan && scan.status === "ready") drawOverlay(scan, regions, selected?.raster_id ?? null, selectedNumber); }, [scan, regions, selected, selectedNumber]);
 
   function localPointFromQuadEvent(e: React.PointerEvent) {
     const img = quadImgRef.current!;
@@ -246,40 +306,42 @@ export default function Home() {
     const g = gate || await runCaptureGate(file);
     if (!g.ok) showToast("Capture quality looks low; upload will still work, but results may need review.", "error");
     try {
-      const project = await api("/v1/projects", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({title})});
-      const form = new FormData(); form.append("file", file);
-      const quadParam = (showQuadEditor && quadPoints && quadPoints.length === 4)
-        ? `?quad=${encodeURIComponent(JSON.stringify(quadPoints.map(p => [Math.round(p.x), Math.round(p.y)])))}`
-        : "";
-      const s = await api(`/v1/projects/${project.id}/scans${quadParam}`, {method:"POST", body: form});
+      const project = await client.createProject(title);
+      const quad = (showQuadEditor && quadPoints && quadPoints.length === 4)
+        ? quadPoints.map(p => [Math.round(p.x), Math.round(p.y)] as [number, number])
+        : undefined;
+      const s = await client.uploadScan(project.id, file, quad);
+      setSelectedProjectId(project.id);
       setScan(s); setClusters([]); setRegions([]); setNumbers([]); setTemplate(null); setSelected(null); setSelectedNumber(null);
+      void refreshProjects(project.id);
       refreshScan(s.id);
     } catch (e:any) { showToast(e.message, "error"); }
   }
 
   function pointFromEvent(e: React.MouseEvent) {
     const img = imgRef.current!; const rect = img.getBoundingClientRect();
-    const w = scan.width || img.naturalWidth; const h = scan.height || img.naturalHeight;
-    const x = Math.min(w-1, Math.max(0, Math.floor((e.clientX-rect.left) * w/rect.width)));
-    const y = Math.min(h-1, Math.max(0, Math.floor((e.clientY-rect.top) * h/rect.height)));
-    return {x,y};
+    const w = scan?.width || img.naturalWidth; const h = scan?.height || img.naturalHeight;
+    const x = Math.min(w - 1, Math.max(0, Math.floor((e.clientX - rect.left) * w / rect.width)));
+    const y = Math.min(h - 1, Math.max(0, Math.floor((e.clientY - rect.top) * h / rect.height)));
+    return { x, y };
   }
 
   async function onImageClick(e: React.MouseEvent) {
     if (!scan || scan.status !== "ready") return;
-    const {x,y} = pointFromEvent(e);
+    const scanId = scan.id;
+    const { x, y } = pointFromEvent(e);
     const d = labelRef.current;
     if (d) {
-      const off = (y*d.width+x)*4;
-      const rasterId = d.data[off] | (d.data[off+1]<<8) | (d.data[off+2]<<16);
-      const region = regions.find(r=>r.raster_id===rasterId);
+      const off = (y * d.width + x) * 4;
+      const rasterId = d.data[off] | (d.data[off + 1] << 8) | (d.data[off + 2] << 16);
+      const region = regions.find(r => r.raster_id === rasterId);
       if (region) { setSelected(region); setSelectedNumber(region.number ?? null); return; }
     }
     try {
-      const hit = await api(`/v1/scans/${scan.id}/region-at?x=${x}&y=${y}`);
+      const hit = await client.getRegionAt(scanId, x, y);
       if (hit.region) { setSelected(hit.region); setSelectedNumber(hit.region.number ?? null); }
       else { setSelected(null); setSelectedNumber(null); }
-    } catch (err:any) { showToast(err.message, "error"); }
+    } catch (err: any) { showToast(err.message, "error"); }
   }
 
   async function saveRegionNumber() {
@@ -291,37 +353,41 @@ export default function Home() {
 
   async function saveSpecificRegion(regionId: number, label: number) {
     if (!label || !scan) return;
-    const updated = await api(`/v1/scans/${scan.id}/regions/${regionId}`, {method:"PATCH", headers:{"Content-Type":"application/json"}, body: JSON.stringify({label})});
+    const scanId = scan.id;
+    const updated = await client.patchRegion(scanId, regionId, label);
     setSelected(updated); setSelectedNumber(updated.number ?? null);
-    const r = await api(`/v1/scans/${scan.id}/regions`); setRegions(r.regions||[]); setNumbers(r.numbers||[]);
-    const s = await api(`/v1/scans/${scan.id}`); setScan(s);
+    const r = await client.getRegions(scanId); setRegions(r.regions || []); setNumbers(r.numbers || []);
+    const s = await client.getScan(scanId); setScan(s);
     showToast(`Region ${updated.raster_id} set to ${label}`, "ok");
   }
 
   async function refreshReview() {
     if (!scan) return;
+    const scanId = scan.id;
     const [c, t, r, s] = await Promise.all([
-      api(`/v1/scans/${scan.id}/clusters`),
-      api(`/v1/scans/${scan.id}/tokens`),
-      api(`/v1/scans/${scan.id}/regions`),
-      api(`/v1/scans/${scan.id}`),
+      client.getClusters(scanId),
+      client.getTokens(scanId),
+      client.getRegions(scanId),
+      client.getScan(scanId),
     ]);
-    setClusters(c.clusters||[]); setTokens(t.tokens||[]); setRegions(r.regions||[]); setNumbers(r.numbers||[]); setScan(s);
+    setClusters(c.clusters || []); setTokens(t.tokens || []); setRegions(r.regions || []); setNumbers(r.numbers || []); setScan(s);
   }
 
   async function applyCluster(clusterId:number, value:string) {
-    const label = Number(value); if (!label) return;
+    const label = Number(value); if (!label || !scan) return;
     try {
-      await api(`/v1/scans/${scan.id}/clusters/${clusterId}`, {method:"PATCH", headers:{"Content-Type":"application/json"}, body: JSON.stringify({label})});
+      const scanId = scan.id;
+      await client.patchCluster(scanId, clusterId, label);
       await refreshReview();
       showToast(`Cluster ${clusterId} set to ${label} (manual)`, "ok");
     } catch (e:any) { showToast(e.message, "error"); }
   }
 
   async function applyToken(tokenId:number, value:string) {
-    const label = Number(value); if (!label) return;
+    const label = Number(value); if (!label || !scan) return;
     try {
-      await api(`/v1/scans/${scan.id}/tokens/${tokenId}`, {method:"PATCH", headers:{"Content-Type":"application/json"}, body: JSON.stringify({label})});
+      const scanId = scan.id;
+      await client.patchToken(scanId, tokenId, label);
       await refreshReview();
       showToast(`Token ${tokenId} set to ${label} (manual)`, "ok");
     } catch (e:any) { showToast(e.message, "error"); }
@@ -329,21 +395,26 @@ export default function Home() {
 
 
   async function savePalette() {
-    const entries:any = {};
+    if (!scan) return;
+    const scanId = scan.id;
+    const entries: Record<string, { hex: string; name?: string }> = {};
     for (const n of numbers) {
       const hex = (document.getElementById(`color-${n.number}`) as HTMLInputElement)?.value;
       const name = (document.getElementById(`name-${n.number}`) as HTMLInputElement)?.value || `Color ${n.number}`;
-      if (hex) entries[String(n.number)] = {hex, name};
+      if (hex) entries[String(n.number)] = { hex, name };
     }
-    await api(`/v1/scans/${scan.id}/palette`, {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({entries})});
+    await client.savePalette(scanId, { entries });
     showToast("Palette saved", "ok");
   }
 
   async function finalize() {
+    if (!scan) return;
+    const scanId = scan.id;
     try {
-      const t = await api(`/v1/scans/${scan.id}/finalize`, {method:"POST"});
+      const t = await client.finalize(scanId);
       setTemplate(t); showToast("Template finalized", "ok");
-    } catch (e:any) { showToast(e.message, "error"); }
+      void refreshProjects(selectedProjectId ?? undefined);
+    } catch (e: any) { showToast(e.message, "error"); }
   }
 
 
@@ -365,6 +436,15 @@ export default function Home() {
         <p>Production port (M1): Next.js UI + FastAPI + worker + Docker/Postgres-ready stack.</p>
       </header>
       <main>
+        <ProjectList
+          projects={projects}
+          selectedProjectId={selectedProjectId}
+          currentScanId={scan?.id ?? null}
+          loading={loadingProjects}
+          onRefresh={() => void refreshProjects()}
+          onSelectProject={(id) => setSelectedProjectId(id)}
+          onOpenScan={(scanId, projectId) => void loadScan(scanId, projectId)}
+        />
         <CaptureSection
           title={title}
           setTitle={setTitle}
@@ -399,7 +479,7 @@ export default function Home() {
             imgRef={imgRef}
             canvasRef={canvasRef}
             onImageClick={onImageClick}
-            onImageLoad={() => drawOverlay(scan, regions, selected?.raster_id ?? null, selectedNumber)}
+            onImageLoad={() => { if (scan) drawOverlay(scan, regions, selected?.raster_id ?? null, selectedNumber); }}
             selected={selected}
             selectedNumber={selectedNumber}
             regions={regions}

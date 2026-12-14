@@ -25,7 +25,7 @@ export function ScanStatusSection({ scan, outline, setOutline, imgRef, canvasRef
       <div className="progress"><div style={{ width: scan.status === "ready" || scan.status === "failed" ? "100%" : scan.status === "running" ? "55%" : "15%" }} /></div>
       {scan.quality && <p className="hint">Quad {scan.quality.quad_detected ? "detected" : "estimated"} · coverage {Math.round((scan.quality.coverage || 0) * 100)}% · blur {Number(scan.quality.blur_variance || 0).toFixed(1)}</p>}
 
-      {scan.status === "ready" && <div className="viewer">
+      {scan.status === "ready" && scan.urls && <div className="viewer">
         <div className="viewer-stage-wrap">
           <div className="viewer-stage">
             <img ref={imgRef} className="viewer-image" src={`${API}${outline ? scan.urls.outline : scan.urls.rectified}`} alt="Rectified canvas" onLoad={onImageLoad} />

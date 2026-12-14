@@ -118,6 +118,15 @@ def list_scans(conn: sqlite3.Connection, project_id: int) -> list[dict]:
     )]
 
 
+def get_template_for_scan(conn: sqlite3.Connection, scan_id: int) -> dict | None:
+    row = conn.execute(
+        "SELECT id FROM templates WHERE scan_id = ? ORDER BY id DESC LIMIT 1", (scan_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    return get_template(conn, int(row["id"]))
+
+
 def fail_scan(conn: sqlite3.Connection, scan_id: int, error: str) -> None:
     conn.execute(
         "UPDATE scans SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",
