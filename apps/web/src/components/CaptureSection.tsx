@@ -1,4 +1,4 @@
-import type { Dispatch, RefObject, SetStateAction } from "react";
+import type { RefObject } from "react";
 import { GateStatus } from "./GateStatus";
 import type { Gate, Point } from "../lib/types";
 
@@ -22,6 +22,9 @@ type Props = {
   showQuadEditor: boolean;
   setShowQuadEditor: (v: boolean) => void;
   resetQuad: () => void;
+  activeQuadCorner: number;
+  setActiveQuadCorner: (i: number) => void;
+  nudgeActiveQuadCorner: (dx: number, dy: number) => void;
   quadImgRef: RefObject<HTMLImageElement | null>;
   onQuadPointerDown: (e: React.PointerEvent) => void;
   onQuadPointerMove: (e: React.PointerEvent) => void;
@@ -29,7 +32,7 @@ type Props = {
 };
 
 export function CaptureSection(props: Props) {
-  const { title, setTitle, onUpload, file, gate, liveGate, cameraOn, cameraError, startCamera, stopCamera, capturePhoto, onFileChange, videoRef, fileUrl, quadPoints, quadImageSize, showQuadEditor, setShowQuadEditor, resetQuad, quadImgRef, onQuadPointerDown, onQuadPointerMove, onQuadPointerUp } = props;
+  const { title, setTitle, onUpload, file, gate, liveGate, cameraOn, cameraError, startCamera, stopCamera, capturePhoto, onFileChange, videoRef, fileUrl, quadPoints, quadImageSize, showQuadEditor, setShowQuadEditor, resetQuad, activeQuadCorner, setActiveQuadCorner, nudgeActiveQuadCorner, quadImgRef, onQuadPointerDown, onQuadPointerMove, onQuadPointerUp } = props;
   return (
     <section className="card">
       <h2><span className="step">1</span>Upload a canvas</h2>
@@ -66,14 +69,44 @@ export function CaptureSection(props: Props) {
               Use manual 4-corner quad (fallback / adjustment)
             </label>
             <button onClick={resetQuad}>Reset corners</button>
-            <span className="hint">{showQuadEditor ? "Drag the 4 corner handles to match the canvas. This quad will be sent with upload." : "Auto-detect will be used on upload. Enable this if detection fails or is inaccurate."}</span>
+            <span className="hint">{showQuadEditor ? "Drag a corner handle, or select a corner and nudge it (easier on phones)." : "Auto-detect will be used on upload. Enable this if detection fails or is inaccurate."}</span>
           </div>
+
+          {showQuadEditor && (
+            <div className="quad-toolbar">
+              <div>
+                <div className="hint" style={{ marginBottom: 6 }}>Active corner</div>
+                <div className="quad-corner-btns">
+                  {[0,1,2,3].map((i) => (
+                    <button key={i} className={activeQuadCorner === i ? "active" : ""} onClick={() => setActiveQuadCorner(i)} aria-label={`Select corner ${i + 1}`}>{i + 1}</button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <div className="hint" style={{ marginBottom: 6 }}>Nudge corner {activeQuadCorner + 1}</div>
+                <div className="nudge-grid" aria-label="Nudge selected corner">
+                  <span />
+                  <button onClick={() => nudgeActiveQuadCorner(0, -10)} aria-label="Nudge up">↑</button>
+                  <span />
+                  <button onClick={() => nudgeActiveQuadCorner(-10, 0)} aria-label="Nudge left">←</button>
+                  <button onClick={() => nudgeActiveQuadCorner(0, 10)} aria-label="Nudge down">↓</button>
+                  <button onClick={() => nudgeActiveQuadCorner(10, 0)} aria-label="Nudge right">→</button>
+                  <button className="small-btn" onClick={() => nudgeActiveQuadCorner(-1, 0)} aria-label="Nudge left 1px">-1x</button>
+                  <button className="small-btn" onClick={() => nudgeActiveQuadCorner(0, 1)} aria-label="Nudge down 1px">+1y</button>
+                  <button className="small-btn" onClick={() => nudgeActiveQuadCorner(1, 0)} aria-label="Nudge right 1px">+1x</button>
+                </div>
+              </div>
+              <span className="hint">Tip: pinch-zoom the page if needed; the selected corner is highlighted.</span>
+            </div>
+          )}
+
           <div className="quad-editor">
             <div className="quad-stage"
               onPointerDown={showQuadEditor ? onQuadPointerDown : undefined}
               onPointerMove={showQuadEditor ? onQuadPointerMove : undefined}
               onPointerUp={showQuadEditor ? onQuadPointerUp : undefined}
               onPointerLeave={showQuadEditor ? onQuadPointerUp : undefined}
+              onPointerCancel={showQuadEditor ? onQuadPointerUp : undefined}
             >
               <img ref={quadImgRef} src={fileUrl} alt="Selected canvas" className="quad-image" draggable={false} />
               <svg className="quad-svg" viewBox={`0 0 ${quadImageSize.w} ${quadImageSize.h}`} preserveAspectRatio="none">
@@ -83,16 +116,21 @@ export function CaptureSection(props: Props) {
                   stroke={showQuadEditor ? "#3358d4" : "#999"}
                   strokeWidth={Math.max(2, quadImageSize.w / 400)}
                 />
-                {quadPoints.map((p, i) => (
-                  <g key={i}>
-                    <circle cx={p.x} cy={p.y} r={Math.max(10, quadImageSize.w / 120)} fill={showQuadEditor ? "#fff" : "#eee"} stroke={showQuadEditor ? "#3358d4" : "#999"} strokeWidth={Math.max(2, quadImageSize.w / 500)} />
-                    <text x={p.x} y={p.y} textAnchor="middle" dominantBaseline="central" fontSize={Math.max(10, quadImageSize.w / 140)} fill={showQuadEditor ? "#3358d4" : "#777"} style={{ userSelect: "none" }}>{i + 1}</text>
-                  </g>
-                ))}
+                {quadPoints.map((p, i) => {
+                  const active = showQuadEditor && activeQuadCorner === i;
+                  const r = Math.max(12, quadImageSize.w / (active ? 95 : 120));
+                  return (
+                    <g key={i} style={{ cursor: showQuadEditor ? "grab" : "default" }}>
+                      <circle cx={p.x} cy={p.y} r={r + Math.max(8, quadImageSize.w / 180)} fill="transparent" />
+                      <circle cx={p.x} cy={p.y} r={r} fill={active ? "#3358d4" : (showQuadEditor ? "#fff" : "#eee")} stroke={active ? "#1f3ea8" : (showQuadEditor ? "#3358d4" : "#999")} strokeWidth={Math.max(2, quadImageSize.w / 450)} />
+                      <text x={p.x} y={p.y} textAnchor="middle" dominantBaseline="central" fontSize={Math.max(11, quadImageSize.w / 130)} fill={active ? "#fff" : (showQuadEditor ? "#3358d4" : "#777")} style={{ userSelect: "none", pointerEvents: "none" }}>{i + 1}</text>
+                    </g>
+                  );
+                })}
               </svg>
             </div>
           </div>
-          <p className="hint" style={{ marginTop: 8 }}>Corner order: 1 top-left, 2 top-right, 3 bottom-right, 4 bottom-left.</p>
+          <p className="hint" style={{ marginTop: 8 }}>Corner order: 1 top-left, 2 top-right, 3 bottom-right, 4 bottom-left. {showQuadEditor ? `Selected corner: ${activeQuadCorner + 1}.` : ""}</p>
         </div>
       )}
     </section>

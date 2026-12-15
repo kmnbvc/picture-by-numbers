@@ -40,6 +40,7 @@ export default function Home() {
   const [quadImageSize, setQuadImageSize] = useState<{ w: number; h: number } | null>(null);
   const [showQuadEditor, setShowQuadEditor] = useState(false);
   const [quadDragIdx, setQuadDragIdx] = useState<number | null>(null);
+  const [activeQuadCorner, setActiveQuadCorner] = useState(0);
   const imgRef = useRef<HTMLImageElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const labelRef = useRef<ImageData | null>(null);
@@ -272,7 +273,7 @@ export default function Home() {
   function onQuadPointerDown(e: React.PointerEvent) {
     if (!quadPoints || !quadImageSize) return;
     const p = localPointFromQuadEvent(e);
-    let best = -1;
+    let best = 0;
     let bestDist = Infinity;
     for (let i = 0; i < quadPoints.length; i++) {
       const dx = quadPoints[i].x - p.x;
@@ -280,18 +281,21 @@ export default function Home() {
       const d = Math.sqrt(dx * dx + dy * dy);
       if (d < bestDist) { bestDist = d; best = i; }
     }
-    // Only grab if reasonably close (in image pixels) to avoid accidental moves.
-    const threshold = Math.max(30, Math.min(quadImageSize.w, quadImageSize.h) * 0.05);
-    if (best >= 0 && bestDist <= threshold) {
+    // Mobile-friendly: if the tap is near any corner, grab it; otherwise select nearest corner without dragging.
+    const grabThreshold = Math.max(36, Math.min(quadImageSize.w, quadImageSize.h) * 0.07);
+    setActiveQuadCorner(best);
+    if (bestDist <= grabThreshold) {
       setQuadDragIdx(best);
       (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+      e.preventDefault();
     }
   }
 
   function onQuadPointerMove(e: React.PointerEvent) {
-    if (quadDragIdx == null || !quadPoints || !quadImageSize) return;
+    if (quadDragIdx == null || !quadImageSize) return;
     const p = localPointFromQuadEvent(e);
-    setQuadPoints(quadPoints.map((pt, i) => i === quadDragIdx ? p : pt));
+    setQuadPoints((prev) => prev ? prev.map((pt, i) => i === quadDragIdx ? p : pt) : prev);
+    e.preventDefault();
   }
 
   function onQuadPointerUp(e: React.PointerEvent) {
@@ -299,6 +303,11 @@ export default function Home() {
       setQuadDragIdx(null);
       (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
     }
+  }
+
+  function nudgeActiveQuadCorner(dx: number, dy: number) {
+    if (!quadImageSize) return;
+    setQuadPoints((prev) => prev ? prev.map((pt, i) => i === activeQuadCorner ? clampPoint({ x: pt.x + dx, y: pt.y + dy }, quadImageSize.w, quadImageSize.h) : pt) : prev);
   }
 
   async function onUpload() {
@@ -464,7 +473,10 @@ export default function Home() {
           quadImageSize={quadImageSize}
           showQuadEditor={showQuadEditor}
           setShowQuadEditor={setShowQuadEditor}
-          resetQuad={() => { if (quadImageSize) setQuadPoints(defaultQuad(quadImageSize.w, quadImageSize.h)); }}
+          resetQuad={() => { if (quadImageSize) { setQuadPoints(defaultQuad(quadImageSize.w, quadImageSize.h)); setActiveQuadCorner(0); } }}
+          activeQuadCorner={activeQuadCorner}
+          setActiveQuadCorner={setActiveQuadCorner}
+          nudgeActiveQuadCorner={nudgeActiveQuadCorner}
           quadImgRef={quadImgRef}
           onQuadPointerDown={onQuadPointerDown}
           onQuadPointerMove={onQuadPointerMove}
