@@ -1,13 +1,14 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { FormEvent } from "react";
 import { CaptureSection } from "../components/CaptureSection";
 import { PaletteSection } from "../components/PaletteSection";
 import { ProjectList } from "../components/ProjectList";
 import { ReviewSection } from "../components/ReviewSection";
 import { ScanStatusSection } from "../components/ScanStatusSection";
 import { TemplateSection } from "../components/TemplateSection";
-import { API, client } from "../lib/api";
+import { API, client, errorMessage, isUnauthorized } from "../lib/api";
 import { analyzeImageData, cameraErrorMessage, clampPoint, defaultQuad, drawBitmapToCanvas, openCameraStream } from "../lib/image";
 import type { Cluster, Gate, Point, Preset, ProjectDetail, Region, Scan, ToastState, Token } from "../lib/types";
 
@@ -41,6 +42,12 @@ export default function Home() {
   const [showQuadEditor, setShowQuadEditor] = useState(false);
   const [quadDragIdx, setQuadDragIdx] = useState<number | null>(null);
   const [activeQuadCorner, setActiveQuadCorner] = useState(0);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [authEnabled, setAuthEnabled] = useState(false);
+  const [authenticated, setAuthenticated] = useState(true);
+  const [password, setPassword] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const labelRef = useRef<ImageData | null>(null);
@@ -53,11 +60,66 @@ export default function Home() {
   const fileUrlRef = useRef<string | null>(null);
 
   const showToast = (msg: string, kind?: "ok" | "error") => { setToast({ msg, kind }); setTimeout(() => setToast(null), 4000); };
+
+  function clearWorkspaceState() {
+    setProjects([]);
+    setSelectedProjectId(null);
+    setScan(null);
+    setClusters([]);
+    setTokens([]);
+    setRegions([]);
+    setNumbers([]);
+    setSelected(null);
+    setSelectedNumber(null);
+    setTemplate(null);
+    setExpandedClusters(new Set());
+  }
+
+  function handleApiError(err: unknown, fallback: string, opts?: { silent?: boolean; authMessage?: string }) {
+    if (isUnauthorized(err)) {
+      setAuthenticated(false);
+      setAuthError(opts?.authMessage ?? "Session expired. Please log in.");
+      clearWorkspaceState();
+      if (!opts?.silent) showToast(opts?.authMessage ?? "Login required", "error");
+      return true;
+    }
+    if (!opts?.silent) showToast(errorMessage(err, fallback), "error");
+    return false;
+  }
   const selectedRegions = useMemo(() => selectedNumber == null ? (selected ? [selected] : []) : regions.filter(r => r.number === selectedNumber), [regions, selected, selectedNumber]);
   void selectedRegions;
 
-  useEffect(() => { client.listPalettes().then((p) => { setPresets(p); setPresetId(p[0]?.id || ""); }).catch(e => showToast((e as Error).message, "error")); }, []);
-  useEffect(() => { void refreshProjects(); }, []);
+  async function checkAuthAndLoad() {
+    setAuthChecked(false);
+    try {
+      const status = await client.authStatus();
+      setAuthEnabled(status.auth_enabled);
+      setAuthenticated(status.authenticated);
+      setAuthError(null);
+      if (status.authenticated) {
+        await Promise.all([loadPalettes(), refreshProjects()]);
+      } else {
+        clearWorkspaceState();
+      }
+    } catch (err) {
+      // If status endpoint is unavailable but auth is off/on, show actionable message.
+      showToast(errorMessage(err, "Could not connect to API"), "error");
+    } finally {
+      setAuthChecked(true);
+    }
+  }
+
+  async function loadPalettes() {
+    try {
+      const p = await client.listPalettes();
+      setPresets(p);
+      setPresetId((cur) => cur || p[0]?.id || "");
+    } catch (err) {
+      handleApiError(err, "Failed to load palettes");
+    }
+  }
+
+  useEffect(() => { void checkAuthAndLoad(); }, []);
 
   useEffect(() => () => {
     if (pollRef.current) clearTimeout(pollRef.current);
@@ -162,10 +224,51 @@ export default function Home() {
       setProjects(details);
       const wanted = preferredProjectId ?? selectedProjectId ?? details[0]?.id ?? null;
       setSelectedProjectId(wanted && details.some((p: ProjectDetail) => p.id === wanted) ? wanted : (details[0]?.id ?? null));
-    } catch (e: any) {
-      showToast(e.message, "error");
+    } catch (e: unknown) {
+      handleApiError(e, "Failed to load projects");
     } finally {
       setLoadingProjects(false);
+    }
+  }
+
+  async function handleLogin(e?: FormEvent) {
+    e?.preventDefault();
+    if (!password.trim()) { setAuthError("Enter the password."); return; }
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      await client.login(password);
+      // Confirm the session cookie is actually sent back (catches cross-origin cookie issues).
+      const status = await client.authStatus();
+      setAuthEnabled(status.auth_enabled);
+      if (status.auth_enabled && !status.authenticated) {
+        setAuthenticated(false);
+        setAuthError("Login succeeded but the session cookie was not stored/sent. If running locally, use the default same-origin setup (leave NEXT_PUBLIC_API_BASE empty) or access web/API via the same host.");
+        return;
+      }
+      setPassword("");
+      setAuthenticated(true);
+      setAuthError(null);
+      await Promise.all([loadPalettes(), refreshProjects()]);
+      showToast("Logged in.", "ok");
+    } catch (err) {
+      if (isUnauthorized(err)) setAuthError("Incorrect password.");
+      else setAuthError(errorMessage(err, "Login failed."));
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleLogout() {
+    setAuthBusy(true);
+    try {
+      await client.logout();
+    } finally {
+      setAuthBusy(false);
+      setAuthenticated(false);
+      setAuthError(null);
+      clearWorkspaceState();
+      showToast("Logged out.", "ok");
     }
   }
 
@@ -181,39 +284,44 @@ export default function Home() {
       if (s.status === "ready") {
         await loadReviewData(scanId);
         try {
-          const t = await client.getTemplateForScan(scanId);
+          const t = await client.getTemplate(scanId);
           setTemplate(t);
-        } catch {
+        } catch (err) {
+          if (isUnauthorized(err)) { handleApiError(err, "Session expired"); return; }
           // no template yet
         }
       } else {
         refreshScan(scanId);
       }
-    } catch (e: any) {
-      showToast(e.message, "error");
+    } catch (e: unknown) {
+      handleApiError(e, "Failed to load scan");
     }
   }
 
   async function loadReviewData(scanId: number) {
-    const [c, t, r] = await Promise.all([
-      client.getClusters(scanId),
-      client.getTokens(scanId),
-      client.getRegions(scanId),
-    ]);
-    setClusters(c.clusters || []); setTokens(t.tokens || []); setRegions(r.regions || []); setNumbers(r.numbers || []);
-    // load label raster for fast hit testing
-    const scanNow = await client.getScan(scanId);
-    setScan(scanNow);
-    if (scanNow.urls?.label) {
-      const labelImg = new Image();
-      labelImg.crossOrigin = "anonymous";
-      labelImg.src = `${API}${scanNow.urls.label}`;
-      await labelImg.decode();
-      const lc = document.createElement("canvas"); lc.width = labelImg.naturalWidth; lc.height = labelImg.naturalHeight;
-      const lctx = lc.getContext("2d", { willReadFrequently: true })!;
-      lctx.drawImage(labelImg, 0, 0);
-      labelRef.current = lctx.getImageData(0, 0, lc.width, lc.height);
-      drawOverlay(scanNow, r.regions || [], selected?.raster_id ?? null, selectedNumber);
+    try {
+      const [c, t, r] = await Promise.all([
+        client.getClusters(scanId),
+        client.getTokens(scanId),
+        client.getRegions(scanId),
+      ]);
+      setClusters(c.clusters || []); setTokens(t.tokens || []); setRegions(r.regions || []); setNumbers(r.numbers || []);
+      // load label raster for fast hit testing
+      const scanNow = await client.getScan(scanId);
+      setScan(scanNow);
+      if (scanNow.urls?.label) {
+        const labelImg = new Image();
+        labelImg.crossOrigin = "anonymous";
+        labelImg.src = `${API}${scanNow.urls.label}`;
+        await labelImg.decode();
+        const lc = document.createElement("canvas"); lc.width = labelImg.naturalWidth; lc.height = labelImg.naturalHeight;
+        const lctx = lc.getContext("2d", { willReadFrequently: true })!;
+        lctx.drawImage(labelImg, 0, 0);
+        labelRef.current = lctx.getImageData(0, 0, lc.width, lc.height);
+        drawOverlay(scanNow, r.regions || [], selected?.raster_id ?? null, selectedNumber);
+      }
+    } catch (err) {
+      handleApiError(err, "Failed to load scan review data");
     }
   }
 
@@ -225,14 +333,17 @@ export default function Home() {
         pollRef.current = setTimeout(() => refreshScan(scanId), 1000);
       } else if (s.status === "ready") {
         await loadReviewData(scanId);
-        try { setTemplate(await client.getTemplateForScan(scanId)); } catch { /* no template yet */ }
+        try { setTemplate(await client.getTemplate(scanId)); } catch (err) {
+          if (isUnauthorized(err)) { handleApiError(err, "Session expired"); return; }
+          /* no template yet */
+        }
         void refreshProjects();
       } else if (s.status === "failed") {
         showToast(s.error || "Scan failed", "error");
         void refreshProjects();
       }
-    } catch (e: any) {
-      showToast(e.message, "error");
+    } catch (e: unknown) {
+      handleApiError(e, "Failed to refresh scan");
     }
   }
 
@@ -312,19 +423,20 @@ export default function Home() {
 
   async function onUpload() {
     if (!file) return showToast("Choose or capture a photo first", "error");
+    if (authEnabled && !authenticated) return showToast("Log in before uploading a scan.", "error");
     const g = gate || await runCaptureGate(file);
     if (!g.ok) showToast("Capture quality looks low; upload will still work, but results may need review.", "error");
     try {
       const project = await client.createProject(title);
       const quad = (showQuadEditor && quadPoints && quadPoints.length === 4)
-        ? quadPoints.map(p => [Math.round(p.x), Math.round(p.y)] as [number, number])
+        ? quadPoints.map(p => ({ x: Math.round(p.x), y: Math.round(p.y) }))
         : undefined;
-      const s = await client.uploadScan(project.id, file, quad);
+      const s = await client.createScan(project.id, file, quad);
       setSelectedProjectId(project.id);
       setScan(s); setClusters([]); setRegions([]); setNumbers([]); setTemplate(null); setSelected(null); setSelectedNumber(null);
       void refreshProjects(project.id);
       refreshScan(s.id);
-    } catch (e:any) { showToast(e.message, "error"); }
+    } catch (e: unknown) { handleApiError(e, "Upload failed"); }
   }
 
   function pointFromEvent(e: React.MouseEvent) {
@@ -350,7 +462,7 @@ export default function Home() {
       const hit = await client.getRegionAt(scanId, x, y);
       if (hit.region) { setSelected(hit.region); setSelectedNumber(hit.region.number ?? null); }
       else { setSelected(null); setSelectedNumber(null); }
-    } catch (err: any) { showToast(err.message, "error"); }
+    } catch (err: unknown) { handleApiError(err, "Failed to inspect region"); }
   }
 
   async function saveRegionNumber() {
@@ -363,23 +475,31 @@ export default function Home() {
   async function saveSpecificRegion(regionId: number, label: number) {
     if (!label || !scan) return;
     const scanId = scan.id;
-    const updated = await client.patchRegion(scanId, regionId, label);
-    setSelected(updated); setSelectedNumber(updated.number ?? null);
-    const r = await client.getRegions(scanId); setRegions(r.regions || []); setNumbers(r.numbers || []);
-    const s = await client.getScan(scanId); setScan(s);
-    showToast(`Region ${updated.raster_id} set to ${label}`, "ok");
+    try {
+      const updated = await client.patchRegion(scanId, regionId, label);
+      setSelected(updated); setSelectedNumber(updated.number ?? null);
+      const r = await client.getRegions(scanId); setRegions(r.regions || []); setNumbers(r.numbers || []);
+      const s = await client.getScan(scanId); setScan(s);
+      showToast(`Region ${updated.raster_id} set to ${label}`, "ok");
+    } catch (err) {
+      handleApiError(err, "Failed to save region number");
+    }
   }
 
   async function refreshReview() {
     if (!scan) return;
     const scanId = scan.id;
-    const [c, t, r, s] = await Promise.all([
-      client.getClusters(scanId),
-      client.getTokens(scanId),
-      client.getRegions(scanId),
-      client.getScan(scanId),
-    ]);
-    setClusters(c.clusters || []); setTokens(t.tokens || []); setRegions(r.regions || []); setNumbers(r.numbers || []); setScan(s);
+    try {
+      const [c, t, r, s] = await Promise.all([
+        client.getClusters(scanId),
+        client.getTokens(scanId),
+        client.getRegions(scanId),
+        client.getScan(scanId),
+      ]);
+      setClusters(c.clusters || []); setTokens(t.tokens || []); setRegions(r.regions || []); setNumbers(r.numbers || []); setScan(s);
+    } catch (err) {
+      handleApiError(err, "Failed to refresh review data");
+    }
   }
 
   async function applyCluster(clusterId:number, value:string) {
@@ -389,7 +509,7 @@ export default function Home() {
       await client.patchCluster(scanId, clusterId, label);
       await refreshReview();
       showToast(`Cluster ${clusterId} set to ${label} (manual)`, "ok");
-    } catch (e:any) { showToast(e.message, "error"); }
+    } catch (e: unknown) { handleApiError(e, "Failed to update cluster"); }
   }
 
   async function applyToken(tokenId:number, value:string) {
@@ -399,21 +519,24 @@ export default function Home() {
       await client.patchToken(scanId, tokenId, label);
       await refreshReview();
       showToast(`Token ${tokenId} set to ${label} (manual)`, "ok");
-    } catch (e:any) { showToast(e.message, "error"); }
+    } catch (e: unknown) { handleApiError(e, "Failed to update token"); }
   }
 
 
   async function savePalette() {
     if (!scan) return;
     const scanId = scan.id;
-    const entries: Record<string, { hex: string; name?: string }> = {};
-    for (const n of numbers) {
-      const hex = (document.getElementById(`color-${n.number}`) as HTMLInputElement)?.value;
-      const name = (document.getElementById(`name-${n.number}`) as HTMLInputElement)?.value || `Color ${n.number}`;
-      if (hex) entries[String(n.number)] = { hex, name };
-    }
-    await client.savePalette(scanId, { entries });
-    showToast("Palette saved", "ok");
+    try {
+      const entries: Record<string, { hex: string; name: string }> = {};
+      for (const n of numbers) {
+        const hex = ((document.getElementById(`color-${n.number}`) as HTMLInputElement)?.value || "#cccccc").toUpperCase();
+        const name = (document.getElementById(`name-${n.number}`) as HTMLInputElement)?.value?.trim() || `Color ${n.number}`;
+        entries[String(n.number)] = { hex, name };
+      }
+      // Save the actual edited values from the form (preset dropdown is a helper to prefill).
+      await client.savePalette(scanId, { entries });
+      showToast("Palette saved", "ok");
+    } catch (err) { handleApiError(err, "Failed to save palette"); }
   }
 
   async function finalize() {
@@ -423,7 +546,7 @@ export default function Home() {
       const t = await client.finalize(scanId);
       setTemplate(t); showToast("Template finalized", "ok");
       void refreshProjects(selectedProjectId ?? undefined);
-    } catch (e: any) { showToast(e.message, "error"); }
+    } catch (e: unknown) { handleApiError(e, "Failed to finalize template"); }
   }
 
 
@@ -438,13 +561,63 @@ export default function Home() {
     if (f) await runCaptureGate(f);
   }
 
+  const authBlocked = authEnabled && !authenticated;
+
   return (
     <>
       <header>
-        <h1>Picture by Numbers</h1>
-        <p>Production port (M1): Next.js UI + FastAPI + worker + Docker/Postgres-ready stack.</p>
+        <div className="header-row">
+          <div>
+            <h1>Picture by Numbers</h1>
+            <p>Production port (M1): Next.js UI + FastAPI + worker + Docker/Postgres-ready stack.</p>
+          </div>
+          <div className="auth-bar">
+            {authEnabled ? (
+              authenticated ? (
+                <>
+                  <span className="auth-status ok">Password protected</span>
+                  <button onClick={() => void handleLogout()} disabled={authBusy}>{authBusy ? "..." : "Log out"}</button>
+                </>
+              ) : (
+                <span className="auth-status warn">Login required</span>
+              )
+            ) : (
+              <span className="auth-status muted">Auth disabled</span>
+            )}
+          </div>
+        </div>
       </header>
       <main>
+        {!authChecked && (
+          <section className="card">
+            <h2>Connecting</h2>
+            <p className="hint">Checking API and authentication status...</p>
+          </section>
+        )}
+
+        {authChecked && authBlocked && (
+          <section className="card">
+            <h2>Login</h2>
+            <p className="hint">This API is protected by <code>PBS_AUTH_PASSWORD</code>. Enter the password to continue.</p>
+            <form className="row" onSubmit={(e) => void handleLogin(e)}>
+              <label style={{ minWidth: 260 }}>
+                Password
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  autoComplete="current-password"
+                  placeholder="Enter API password"
+                />
+              </label>
+              <button className="primary" type="submit" disabled={authBusy}>{authBusy ? "Logging in..." : "Log in"}</button>
+            </form>
+            {authError && <p className="error-text" role="alert">{authError}</p>}
+          </section>
+        )}
+
+        {authChecked && !authBlocked && (
+        <>
         <ProjectList
           projects={projects}
           selectedProjectId={selectedProjectId}
@@ -530,6 +703,8 @@ export default function Home() {
         )}
 
         {template && <TemplateSection template={template} />}
+        </>
+        )}
       </main>
       {toast && <div className={`toast ${toast.kind || ""}`}>{toast.msg}</div>}
     </>

@@ -86,7 +86,7 @@ export function ReviewSection({ clusters, tokens, regions, selected, expandedClu
             {expanded && <div className="token-list">
               {(c.tokens || []).map((t: any) => (
                 <div className="token-row" key={t.id}>
-                  <img src={t.crop_url} alt={`token ${t.id}`} />
+                  <img src={t.crop_url?.startsWith("http") ? t.crop_url : `${API}${t.crop_url}`} alt={`token ${t.id}`} />
                   <div className="token-meta">
                     <div><b>Token {t.id}</b> · region {t.raster_id || "—"}</div>
                     <div className="hint">suggestion {t.suggestion ?? "—"} · <ConfidenceBadge confidence={t.confidence || 0} /></div>
@@ -120,7 +120,7 @@ export function ReviewSection({ clusters, tokens, regions, selected, expandedClu
             const low = (t.confidence || 0) < 0.6;
             return (
               <div className={`token-tile ${needs ? "needs" : low ? "lowconf" : ""}`} key={t.id}>
-                <img src={t.crop_url} alt={`token ${t.id}`} />
+                <img src={t.crop_url?.startsWith("http") ? t.crop_url : `${API}${t.crop_url}`} alt={`token ${t.id}`} />
                 <div className="hint">#{t.id} · region {t.raster_id || "—"}</div>
                 <div><ConfidenceBadge confidence={t.confidence || 0} /></div>
                 <div>{sourceBadge(t)}</div>

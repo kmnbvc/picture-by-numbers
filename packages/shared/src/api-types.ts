@@ -137,3 +137,9 @@ export interface Template {
 }
 
 export interface RegionAtResponse { raster_id: number | null; region: Region | null; }
+
+
+export interface AuthStatus {
+  auth_enabled: boolean;
+  authenticated: boolean;
+}

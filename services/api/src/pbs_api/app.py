@@ -113,11 +113,14 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
         allow_headers=["*"],
     )
 
-    def require_auth(request: Request) -> None:
+    def _is_authenticated(request: Request) -> bool:
         password = request.app.state.settings.auth_password
         if not password:
-            return
-        if request.cookies.get("pbs_auth") != password:
+            return True
+        return request.cookies.get("pbs_auth") == password
+
+    def require_auth(request: Request) -> None:
+        if not _is_authenticated(request):
             raise HTTPException(status_code=401, detail="authentication required")
 
     auth = [Depends(require_auth)]
@@ -130,21 +133,26 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
     async def bad_state(_: Request, exc: service.StateError):
         return JSONResponse(status_code=409, content={"detail": str(exc)})
 
+    @app.get("/v1/auth/status")
+    def auth_status(request: Request) -> dict:
+        enabled = bool(request.app.state.settings.auth_password)
+        return {"auth_enabled": enabled, "authenticated": _is_authenticated(request)}
+
     @app.post("/v1/auth/login")
     def login(request: Request, body: dict):
         password = request.app.state.settings.auth_password
         if not password:
-            return {"ok": True, "auth": "disabled"}
+            return {"ok": True, "auth": "disabled", "auth_enabled": False, "authenticated": True}
         if body.get("password") != password:
             raise HTTPException(status_code=401, detail="invalid password")
-        response = JSONResponse({"ok": True})
-        response.set_cookie("pbs_auth", password, httponly=True, samesite="lax")
+        response = JSONResponse({"ok": True, "auth_enabled": True, "authenticated": True})
+        response.set_cookie("pbs_auth", password, httponly=True, samesite="lax", path="/")
         return response
 
     @app.post("/v1/auth/logout")
-    def logout() -> RedirectResponse:
-        response = RedirectResponse("/", status_code=303)
-        response.delete_cookie("pbs_auth")
+    def logout() -> JSONResponse:
+        response = JSONResponse({"ok": True})
+        response.delete_cookie("pbs_auth", path="/")
         return response
 
     # --- health ------------------------------------------------------------

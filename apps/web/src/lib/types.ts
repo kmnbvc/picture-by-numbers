@@ -18,6 +18,7 @@ export type {
   PaletteResponse,
   Template,
   RegionAtResponse,
+  AuthStatus,
 } from "@shared/api-types";
 
 export type { PalettePreset as Preset } from "@shared/api-types";

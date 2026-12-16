@@ -103,6 +103,11 @@ check_port_free "$WEB_PORT" "web"
 
 log "Requirements OK (python=$PY_VER, node=$NODE_VER)." 
 log "Mode: dev (FastAPI --reload + Next.js dev server)."
+if [[ -n "${PBS_AUTH_PASSWORD:-}" ]]; then
+  log "Auth enabled (PBS_AUTH_PASSWORD is set). Web UI will prompt for login."
+else
+  log "Auth disabled (PBS_AUTH_PASSWORD not set)."
+fi
 
 # Python venv + deps (require existing .venv)
 VENV_PY="$ROOT_DIR/.venv/bin/python"
@@ -139,7 +144,11 @@ export PBS_HOST="$API_HOST"
 export PBS_PORT="$API_PORT"
 # Dev mode: API serves local dev UI/API usage from Next dev server.
 export PBS_CORS_ORIGINS="${PBS_CORS_ORIGINS:-http://localhost:${WEB_PORT},http://127.0.0.1:${WEB_PORT}}"
-export NEXT_PUBLIC_API_BASE="${NEXT_PUBLIC_API_BASE:-http://${API_HOST}:${API_PORT}}"
+# Default to same-origin API calls via Next.js rewrites so auth cookies work
+# consistently across localhost/127.0.0.1. Set NEXT_PUBLIC_API_BASE explicitly
+# if you want direct browser->API calls.
+export API_PROXY_TARGET="${API_PROXY_TARGET:-http://${API_HOST}:${API_PORT}}"
+export NEXT_PUBLIC_API_BASE="${NEXT_PUBLIC_API_BASE:-}"
 export NODE_ENV="${NODE_ENV:-development}"
 
 log "Starting API in dev mode (reload) on http://${API_HOST}:${API_PORT} with PBS_OCR_BACKEND=${PBS_OCR_BACKEND} ..."
