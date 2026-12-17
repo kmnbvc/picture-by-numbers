@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import re
 import shutil
-import sqlite3
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -41,7 +40,7 @@ def _dump(value: Any) -> str:
 # --- projects and scans ----------------------------------------------------
 
 
-def create_project(conn: sqlite3.Connection, title: str) -> dict:
+def create_project(conn: Any, title: str) -> dict:
     title = title.strip() or "Untitled"
     cur = conn.execute(
         "INSERT INTO projects(title, created_at) VALUES (?, ?)", (title, utc_now())
@@ -49,14 +48,14 @@ def create_project(conn: sqlite3.Connection, title: str) -> dict:
     return get_project(conn, int(cur.lastrowid))
 
 
-def get_project(conn: sqlite3.Connection, project_id: int) -> dict:
+def get_project(conn: Any, project_id: int) -> dict:
     row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
     if row is None:
         raise NotFoundError(f"project {project_id} not found")
     return dict(row)
 
 
-def list_projects(conn: sqlite3.Connection) -> list[dict]:
+def list_projects(conn: Any) -> list[dict]:
     return [dict(r) for r in conn.execute("SELECT * FROM projects ORDER BY id DESC")]
 
 
@@ -83,7 +82,7 @@ def _normalize_quad(quad: Any) -> list[list[float]]:
 
 
 def create_scan(
-    conn: sqlite3.Connection, project_id: int, source_name: str, quad: Any | None = None
+    conn: Any, project_id: int, source_name: str, quad: Any | None = None
 ) -> dict:
     get_project(conn, project_id)
     now = utc_now()
@@ -101,7 +100,7 @@ def create_scan(
     return get_scan(conn, scan_id)
 
 
-def get_scan(conn: sqlite3.Connection, scan_id: int) -> dict:
+def get_scan(conn: Any, scan_id: int) -> dict:
     row = conn.execute("SELECT * FROM scans WHERE id = ?", (scan_id,)).fetchone()
     if row is None:
         raise NotFoundError(f"scan {scan_id} not found")
@@ -112,13 +111,13 @@ def get_scan(conn: sqlite3.Connection, scan_id: int) -> dict:
     return scan
 
 
-def list_scans(conn: sqlite3.Connection, project_id: int) -> list[dict]:
+def list_scans(conn: Any, project_id: int) -> list[dict]:
     return [get_scan(conn, r["id"]) for r in conn.execute(
         "SELECT id FROM scans WHERE project_id = ? ORDER BY id DESC", (project_id,)
     )]
 
 
-def get_template_for_scan(conn: sqlite3.Connection, scan_id: int) -> dict | None:
+def get_template_for_scan(conn: Any, scan_id: int) -> dict | None:
     row = conn.execute(
         "SELECT id FROM templates WHERE scan_id = ? ORDER BY id DESC LIMIT 1", (scan_id,)
     ).fetchone()
@@ -127,7 +126,7 @@ def get_template_for_scan(conn: sqlite3.Connection, scan_id: int) -> dict | None
     return get_template(conn, int(row["id"]))
 
 
-def fail_scan(conn: sqlite3.Connection, scan_id: int, error: str) -> None:
+def fail_scan(conn: Any, scan_id: int, error: str) -> None:
     conn.execute(
         "UPDATE scans SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",
         (error[:2000], utc_now(), scan_id),
@@ -135,7 +134,7 @@ def fail_scan(conn: sqlite3.Connection, scan_id: int, error: str) -> None:
 
 
 def persist_scan_result(
-    conn: sqlite3.Connection, scan_id: int, result: dict, storage: Storage
+    conn: Any, scan_id: int, result: dict, storage: Storage
 ) -> dict:
     """Store worker output and seed review state (labels default to suggestions)."""
     base = storage.scan_dir_key(scan_id)
@@ -199,7 +198,7 @@ def persist_scan_result(
 # --- cluster / token review ------------------------------------------------
 
 
-def _token_row(row: sqlite3.Row) -> dict:
+def _token_row(row: Any) -> dict:
     token = dict(row)
     token["bbox"] = _load(token["bbox_json"])
     del token["bbox_json"]
@@ -212,7 +211,7 @@ def _token_row(row: sqlite3.Row) -> dict:
     return token
 
 
-def list_tokens(conn: sqlite3.Connection, scan_id: int) -> list[dict]:
+def list_tokens(conn: Any, scan_id: int) -> list[dict]:
     return [
         _token_row(r)
         for r in conn.execute(
@@ -221,7 +220,7 @@ def list_tokens(conn: sqlite3.Connection, scan_id: int) -> list[dict]:
     ]
 
 
-def list_clusters(conn: sqlite3.Connection, scan_id: int) -> list[dict]:
+def list_clusters(conn: Any, scan_id: int) -> list[dict]:
     """Group tokens by their current label; cluster id 0 is the review bucket."""
     groups: dict[int, list[dict]] = defaultdict(list)
     for token in list_tokens(conn, scan_id):
@@ -249,7 +248,7 @@ def list_clusters(conn: sqlite3.Connection, scan_id: int) -> list[dict]:
     return clusters
 
 
-def _get_cluster(conn: sqlite3.Connection, scan_id: int, cluster_id: int) -> dict:
+def _get_cluster(conn: Any, scan_id: int, cluster_id: int) -> dict:
     cluster = next((c for c in list_clusters(conn, scan_id) if c["id"] == cluster_id), None)
     if cluster is None:
         raise NotFoundError(f"cluster {cluster_id} not found in scan {scan_id}")
@@ -263,7 +262,7 @@ def _cluster_where(cluster_id: int) -> tuple[str, tuple]:
 
 
 def set_cluster_label(
-    conn: sqlite3.Connection, scan_id: int, cluster_id: int, label: int
+    conn: Any, scan_id: int, cluster_id: int, label: int
 ) -> dict:
     _get_cluster(conn, scan_id, cluster_id)
     where, params = _cluster_where(cluster_id)
@@ -275,7 +274,7 @@ def set_cluster_label(
     return _get_cluster(conn, scan_id, label)
 
 
-def set_token_label(conn: sqlite3.Connection, scan_id: int, token_id: int, label: int) -> dict:
+def set_token_label(conn: Any, scan_id: int, token_id: int, label: int) -> dict:
     cur = conn.execute(
         "UPDATE tokens SET label = ?, label_source = 'manual', label_manual = 1 "
         "WHERE scan_id = ? AND id = ?", (label, scan_id, token_id)
@@ -289,7 +288,7 @@ def set_token_label(conn: sqlite3.Connection, scan_id: int, token_id: int, label
     return _token_row(row)
 
 
-def recompute_region_numbers(conn: sqlite3.Connection, scan_id: int) -> None:
+def recompute_region_numbers(conn: Any, scan_id: int) -> None:
     """Assign each region the majority label of tokens inside it.
 
     Regions corrected by hand keep their number. Regions without a labelled
@@ -315,7 +314,7 @@ def recompute_region_numbers(conn: sqlite3.Connection, scan_id: int) -> None:
         )
 
 
-def list_regions(conn: sqlite3.Connection, scan_id: int) -> list[dict]:
+def list_regions(conn: Any, scan_id: int) -> list[dict]:
     regions: list[dict] = []
     for row in conn.execute("SELECT * FROM regions WHERE scan_id = ? ORDER BY raster_id", (scan_id,)):
         region = dict(row)
@@ -328,7 +327,7 @@ def list_regions(conn: sqlite3.Connection, scan_id: int) -> list[dict]:
 
 
 def set_region_number(
-    conn: sqlite3.Connection, scan_id: int, region_id: int, number: int
+    conn: Any, scan_id: int, region_id: int, number: int
 ) -> dict:
     row = conn.execute(
         "SELECT * FROM regions WHERE scan_id = ? AND id = ?", (scan_id, region_id)
@@ -346,7 +345,7 @@ def set_region_number(
     return next(r for r in list_regions(conn, scan_id) if r["id"] == region_id)
 
 
-def list_numbers(conn: sqlite3.Connection, scan_id: int) -> list[dict]:
+def list_numbers(conn: Any, scan_id: int) -> list[dict]:
     return [
         {"number": int(r["number"]), "count": int(r["n"])}
         for r in conn.execute(
@@ -357,7 +356,7 @@ def list_numbers(conn: sqlite3.Connection, scan_id: int) -> list[dict]:
     ]
 
 
-def count_needs_review(conn: sqlite3.Connection, scan_id: int) -> int:
+def count_needs_review(conn: Any, scan_id: int) -> int:
     return int(conn.execute(
         "SELECT COUNT(*) AS n FROM regions WHERE scan_id = ? AND needs_review = 1", (scan_id,)
     ).fetchone()["n"])
@@ -366,7 +365,7 @@ def count_needs_review(conn: sqlite3.Connection, scan_id: int) -> int:
 # --- palette and template --------------------------------------------------
 
 
-def get_palette(conn: sqlite3.Connection, scan_id: int) -> dict | None:
+def get_palette(conn: Any, scan_id: int) -> dict | None:
     row = conn.execute(
         "SELECT * FROM palettes WHERE scan_id = ? ORDER BY id DESC LIMIT 1", (scan_id,)
     ).fetchone()
@@ -378,7 +377,7 @@ def get_palette(conn: sqlite3.Connection, scan_id: int) -> dict | None:
 
 
 def save_palette(
-    conn: sqlite3.Connection,
+    conn: Any,
     scan_id: int,
     *,
     palette_id: str | None = None,
@@ -436,7 +435,7 @@ def _render_export(storage: Storage, label_key: str, raster_to_color: dict[str, 
     Image.fromarray(out, mode="RGB").save(target)
 
 
-def finalize_scan(conn: sqlite3.Connection, storage: Storage, scan_id: int) -> dict:
+def finalize_scan(conn: Any, storage: Storage, scan_id: int) -> dict:
     scan = get_scan(conn, scan_id)
     if scan["status"] != "ready":
         raise StateError(f"scan is {scan['status']}, expected ready")
@@ -481,7 +480,7 @@ def finalize_scan(conn: sqlite3.Connection, storage: Storage, scan_id: int) -> d
     return get_template(conn, template_id)
 
 
-def get_template(conn: sqlite3.Connection, template_id: int) -> dict:
+def get_template(conn: Any, template_id: int) -> dict:
     row = conn.execute("SELECT * FROM templates WHERE id = ?", (template_id,)).fetchone()
     if row is None:
         raise NotFoundError(f"template {template_id} not found")

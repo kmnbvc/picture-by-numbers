@@ -5,7 +5,7 @@ review → palette mapping → template creation**. It reuses the M0 CV pipeline
 (`pbs_spike.scan.run_scan`) and adds persistence, a job queue, and the API used by
 the Next.js web app (`apps/web`).
 
-The API can run locally with SQLite (default) or in the Docker/Postgres stack.
+The API uses **PostgreSQL** for persistence (configured via `PBS_DATABASE_URL`).
 
 
 ## Setup
@@ -18,7 +18,11 @@ python3.12 -m pip install -e services/worker -e 'services/api[dev]'
 
 ## Run
 
+Start a Postgres (for example the one from `infra/docker-compose.yml`), then:
+
 ```bash
+export PBS_DATABASE_URL=postgresql+psycopg://pbs:pbs@127.0.0.1:5432/pbs
+
 # API + in-process worker (default OCR backend: PaddleOCR via pbs_spike)
 pbs-api
 
@@ -37,17 +41,17 @@ Environment variables:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `PBS_DATA_DIR` | `<repo>/var` | SQLite database and uploaded/derived files |
+| `PBS_DATABASE_URL` | *(required)* | PostgreSQL connection URL (`postgresql+psycopg://...`) |
+| `PBS_DATA_DIR` | `<repo>/var` | Uploaded/derived files (storage) |
 | `PBS_OCR_BACKEND` | `auto` | `auto` (Paddle → fallback), `paddleocr`, `rapidocr`, or `none` |
 | `PBS_WORKER` | `1` | Start the worker thread inside the API process |
 | `PBS_POLL_INTERVAL` | `0.5` | Worker queue poll interval in seconds |
 | `PBS_MAX_UPLOAD_BYTES` | `26214400` | Upload cap (25 MB) |
 | `PBS_HOST` / `PBS_PORT` | `127.0.0.1` / `8000` | `pbs-api` bind address |
 
-All state lives under `PBS_DATA_DIR`:
+All file state lives under `PBS_DATA_DIR`:
 
 ```
-var/pbs.sqlite3
 var/storage/scans/<id>/source.jpg, rectified.png, label.png, outline.png, tokens/*.png
 var/storage/templates/<id>/label.png, outline.png, export.png
 ```
@@ -57,6 +61,7 @@ var/storage/templates/<id>/label.png, outline.png, export.png
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/healthz` | Liveness |
+| `GET` | `/readyz` | Readiness (DB + migrations) |
 | `GET` | `/v1/palettes` | Fixed acrylic presets |
 | `POST` | `/v1/projects` | Create a project |
 | `GET` | `/v1/projects/{id}` | Project and its scans |
@@ -90,11 +95,11 @@ Interactive OpenAPI docs are at `/docs`.
 
 ### Job queue
 
-`POST` inserts a scan and a `jobs` row. The worker claims the oldest due job in a
-`BEGIN IMMEDIATE` transaction (the SQLite stand-in for Postgres `SKIP LOCKED`),
-runs `run_scan`, persists tokens/regions/artifacts and marks the job done. A
-failed job is retried up to three attempts with exponential backoff before the
-scan is marked `failed`; the error is surfaced by `GET /v1/scans/{id}`.
+`POST` inserts a scan and a `jobs` row. The worker claims the oldest due job
+using Postgres row locking (`FOR UPDATE SKIP LOCKED`), runs `run_scan`, persists
+tokens/regions/artifacts and marks the job done. A failed job is retried up to
+three attempts with exponential backoff before the scan is marked `failed`; the
+error is surfaced by `GET /v1/scans/{id}`.
 
 ## Tests
 
@@ -104,15 +109,15 @@ cd services/api && ../../.venv/bin/pytest -q
 .venv/bin/python -m pytest services/worker/tests services/api/tests -q
 ```
 
-The smoke test uses a small synthetic canvas and `PBS_OCR_BACKEND=none`, so it
-does not download OCR models.
+Tests use [testcontainers](https://testcontainers-python.readthedocs.io/) to
+start a real PostgreSQL container automatically (Docker must be available). The
+smoke test uses a small synthetic canvas and `PBS_OCR_BACKEND=none`, so it does
+not download OCR models.
 
 ## Limitations
 
 - The Next.js UI is the primary client; the old bundled static review UI was retired.
 - No Konva coloring canvas, fills, undo/redo or autosave yet (M2). The `fills` table
   exists but is unused.
-- SQLite + single worker remains the simple local mode; Postgres/Docker is the
-  deployment path described in the root README.
 - Token crops are 32×32 normalized images upscaled for display; review ergonomics
   can still be improved on real scans.

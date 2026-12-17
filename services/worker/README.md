@@ -116,4 +116,4 @@ with cluster/token/region review, palette mapping and template creation.
 1. Collect 30 real blank A4/A3 canvas photos across a few kits and lighting conditions.
 2. Re-run with real ground truth; tune thresholds and OCR confidence cut-offs.
 3. Verify the review UI on real scans; refine crop thumbnails and confidence cut-offs.
-4. Port the SQLite slice to Postgres and wire persistent fills for M2.
+4. Wire persistent fills for M2 (Postgres is now the only supported DB).

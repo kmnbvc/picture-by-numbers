@@ -1,6 +1,6 @@
 """SQLAlchemy ORM models for the Picture by Numbers API.
 
-The schema is shared by the local SQLite slice and the Postgres production port.
+The schema is managed by Alembic migrations.
 Keep column names/types aligned with the existing API/service layer.
 """
 

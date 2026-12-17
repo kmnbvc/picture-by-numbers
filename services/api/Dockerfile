@@ -14,8 +14,8 @@ COPY services/worker /app/services/worker
 COPY services/api /app/services/api
 
 RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir -e /app/services/worker -e '/app/services/api[prod]' 
+    && pip install --no-cache-dir -e /app/services/worker -e /app/services/api
 
 ENV PBS_DATA_DIR=/data
 EXPOSE 8000
-CMD ["uvicorn", "pbs_api.app:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "pbs_api.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]

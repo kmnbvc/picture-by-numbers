@@ -39,10 +39,6 @@ class ScanWorker:
             self._ocr = build_ocr(self.ocr_backend)
         return self._ocr
 
-    def _connect(self):
-        # Compatibility: Database.connect() yields raw sqlite connections for the
-        # SQLite path, and a wrapped connection for Postgres.
-        return self.db.connect()
 
     def process_one(self) -> bool:
         """Process one due job. Returns False when the queue is empty."""
@@ -100,7 +96,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     settings = Settings.from_env()
     try:
-        database = Database(settings.db_path, settings.database_url, auto_migrate=True)
+        database = Database(settings.database_url, auto_migrate=True)
     except Exception as exc:
         raise SystemExit(f"pbs-worker: database migration/startup check failed: {exc}") from exc
 

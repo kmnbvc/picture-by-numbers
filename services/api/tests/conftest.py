@@ -6,20 +6,47 @@ os.environ.setdefault("PBS_WORKER", "0")
 import pytest
 from fastapi.testclient import TestClient
 
+try:
+    from testcontainers.community.postgres import PostgresContainer
+except ImportError:
+    try:
+        from testcontainers.modules.postgres import PostgresContainer
+    except ImportError:
+        from testcontainers.postgres import PostgresContainer
+
 from pbs_api.app import create_app
 from pbs_api.config import Settings
 
 
+@pytest.fixture(scope="session")
+def postgres_url():
+    with PostgresContainer("postgres:16-alpine") as pg:
+        url = pg.get_connection_url()
+        # testcontainers may return psycopg2 driver; normalize to psycopg v3.
+        if url.startswith("postgresql+psycopg2://"):
+            url = "postgresql+psycopg://" + url[len("postgresql+psycopg2://"):]
+        elif url.startswith("postgresql://"):
+            url = "postgresql+psycopg://" + url[len("postgresql://"):]
+        yield url
+
+
 @pytest.fixture
-def client(tmp_path):
+def client(tmp_path, postgres_url):
     settings = replace(
         Settings.from_env(),
         data_dir=tmp_path / "data",
         ocr_backend="none",
         worker_enabled=False,
+        database_url=postgres_url,
     )
     app = create_app(settings, start_worker=False)
     with TestClient(app) as test_client:
+        # start from a clean schema state for each test
+        db = test_client.app.state.db
+        with db.engine.begin() as conn:
+            conn.exec_driver_sql(
+                "TRUNCATE corrections, fills, templates, palettes, regions, tokens, jobs, scans, projects RESTART IDENTITY CASCADE"
+            )
         yield test_client
 
 

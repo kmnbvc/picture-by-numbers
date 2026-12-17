@@ -11,6 +11,8 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from psycopg import Error as PsycopgError
+from sqlalchemy.exc import SQLAlchemyError
 
 from . import service
 from .config import Settings
@@ -22,7 +24,11 @@ from .worker import ScanWorker
 
 
 def _db(request: Request) -> Database:
-    return request.app.state.db
+    db = getattr(request.app.state, "db", None)
+    if db is None:
+        detail = getattr(request.app.state, "db_error", None) or "database is not configured"
+        raise HTTPException(status_code=503, detail=f"Database unavailable: {detail}")
+    return db
 
 
 def _storage(request: Request) -> Storage:
@@ -66,22 +72,21 @@ def _decorate_template(template: dict) -> dict:
 
 def create_app(settings: Settings | None = None, start_worker: bool | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
-    # Boot check: fail fast with a clear error when DB/migrations are not ready.
-    database = Database(settings.db_path, settings.database_url, auto_migrate=True)
-    readiness = database.readiness_status()
-    if not readiness.get("ok"):
-        raise RuntimeError(f"Database not ready at startup: {readiness}")
+    db_error: str | None = None
+    try:
+        database = Database(settings.database_url, auto_migrate=True)
+    except Exception as exc:
+        database = None
+        db_error = str(exc)
     storage = Storage(settings.storage_root)
-    worker = ScanWorker(
-        database, storage, settings.ocr_backend, settings.poll_interval
-    )
+    worker = ScanWorker(database, storage, settings.ocr_backend, settings.poll_interval) if database is not None else None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         stop: threading.Event | None = None
         thread: threading.Thread | None = None
         should_start = settings.worker_enabled if start_worker is None else start_worker
-        if should_start:
+        if should_start and worker is not None:
             stop = threading.Event()
             thread = threading.Thread(
                 target=worker.run_forever, args=(stop,), daemon=True, name="pbs-worker"
@@ -102,6 +107,7 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
     )
     app.state.settings = settings
     app.state.db = database
+    app.state.db_error = db_error
     app.state.storage = storage
     app.state.worker = worker
 
@@ -133,6 +139,13 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
     async def bad_state(_: Request, exc: service.StateError):
         return JSONResponse(status_code=409, content={"detail": str(exc)})
 
+    async def db_unavailable(_: Request, exc: Exception):
+        # DB connection/query failures surface as a clear 503 instead of a 500 traceback.
+        return JSONResponse(status_code=503, content={"detail": f"Database unavailable: {exc}"})
+
+    for _exc in (PsycopgError, SQLAlchemyError, OSError):
+        app.add_exception_handler(_exc, db_unavailable)
+
     @app.get("/v1/auth/status")
     def auth_status(request: Request) -> dict:
         enabled = bool(request.app.state.settings.auth_password)
@@ -156,6 +169,10 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
         return response
 
     # --- health ------------------------------------------------------------
+
+    @app.get("/")
+    def root() -> dict:
+        return {"ok": True, "service": "picture-by-numbers-api"}
 
     @app.get("/healthz")
     def healthz() -> dict:
@@ -430,16 +447,12 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
     return app
 
 
-# Uvicorn can also import this directly as "pbs_api.app:app"; lifespan starts
-# the worker unless PBS_WORKER=0.
-app = create_app()
-
-
 def main() -> None:
     import uvicorn
 
     uvicorn.run(
-        app,
+        "pbs_api.app:create_app",
+        factory=True,
         host=os.getenv("PBS_HOST", "127.0.0.1"),
         port=int(os.getenv("PBS_PORT", "8000")),
     )

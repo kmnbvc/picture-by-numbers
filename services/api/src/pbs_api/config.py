@@ -1,4 +1,4 @@
-"""Runtime settings for the M1 slice (all overridable via environment)."""
+"""Runtime settings (all overridable via environment)."""
 
 from __future__ import annotations
 
@@ -26,12 +26,8 @@ class Settings:
     max_upload_bytes: int = 25 * 1024 * 1024
     # Optional single-password gate for the M1 production slice.
     auth_password: str = ""
-    # Reserved for the Postgres port; the current slice uses SQLite at db_path.
+    # Postgres connection URL (required for runtime).
     database_url: str = ""
-
-    @property
-    def db_path(self) -> Path:
-        return self.data_dir / "pbs.sqlite3"
 
     @property
     def storage_root(self) -> Path:
@@ -46,5 +42,5 @@ class Settings:
             poll_interval=float(os.getenv("PBS_POLL_INTERVAL", "0.5")),
             max_upload_bytes=int(os.getenv("PBS_MAX_UPLOAD_BYTES", str(25 * 1024 * 1024))),
             auth_password=os.getenv("PBS_AUTH_PASSWORD", ""),
-            database_url=os.getenv("PBS_DATABASE_URL", os.getenv("DATABASE_URL", "")),
+            database_url=os.getenv("PBS_DATABASE_URL", ""),
         )

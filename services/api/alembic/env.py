@@ -25,11 +25,8 @@ target_metadata = Base.metadata
 
 
 def get_url() -> str:
-    url = os.getenv("PBS_DATABASE_URL") or os.getenv("DATABASE_URL") or config.get_main_option("sqlalchemy.url")
-    # Alembic uses SQLAlchemy URLs; keep sqlite URLs as-is, normalize postgres to psycopg driver.
+    url = os.getenv("PBS_DATABASE_URL") or config.get_main_option("sqlalchemy.url")
     norm = _normalize_database_url(url)
-    if norm.startswith("postgresql://"):
-        return "postgresql+psycopg://" + norm[len("postgresql://"):]
     return norm or url
 
 

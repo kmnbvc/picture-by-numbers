@@ -84,10 +84,9 @@ filled by tapping.
 - **RGB-encoded region-ID PNG:** O(1) tap hit-testing in the browser via `getImageData`.
 - **Local disk for MVP:** fewer moving parts; swap in S3/R2 when scaling.
 
-The implemented M1 slice follows the same flow but substitutes SQLite
-(`BEGIN IMMEDIATE` job claims) for Postgres, local files for the volume/S3 layer
-and a plain HTML/JS UI for Next.js/Konva. It is the runnable contract for the
-production port, not the final deployment shape.
+The implemented slice follows the same flow with PostgreSQL-backed jobs
+(`FOR UPDATE SKIP LOCKED` claims), local files for the volume/S3 layer and the
+Next.js web app as the primary UI.
 
 ## Tech stack
 
@@ -219,7 +218,7 @@ GET    /v1/templates/{id}/export.png
 | Milestone | Scope |
 |---|---|
 | **M0 spike (done)** | Rectification + segmentation + token clustering on 10 synthetic canvases; 10/10 quads, 88/88 regions, 100% cluster purity on labelled tokens. PaddleOCR 3.7 is now the default backend on the pinned Python 3.12 runtime; RapidOCR is retained as an optional A/B backend. |
-| **M1 slice (done)** | Python vertical slice: multipart upload, SQLite-backed async worker, cluster/token/region review, palette mapping, template creation. The Next.js web app (`apps/web`) is the primary UI; see `services/api/README.md`. |
+| **M1 slice (done)** | Python vertical slice: multipart upload, Postgres-backed async worker, cluster/token/region review, palette mapping, template creation. The Next.js web app (`apps/web`) is the primary UI; see `services/api/README.md`. |
 | **M1 production (next)** | Port the slice to Next.js PWA + FastAPI/SQLAlchemy + Postgres/Alembic + Docker Compose; capture gate and auth |
 | **M2 (weeks 2–3)** | Coloring canvas: raster fills, hit-testing, fill-all, progress, autosave |
 | **M3 (week 3–4)** | Golden-set tuning, capture guidance, PWA polish, error handling |
@@ -280,7 +279,7 @@ docker compose up --build
 ```
 
 This starts Caddy + Next.js web + FastAPI + worker + Postgres. The API uses
-Postgres when `PBS_DATABASE_URL` is set (SQLite remains the local default).
+Postgres via `PBS_DATABASE_URL` (required).
 
 
 

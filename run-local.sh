@@ -15,6 +15,7 @@ API_PORT="${API_PORT:-8000}"
 WEB_PORT="${WEB_PORT:-3000}"
 PBS_OCR_BACKEND="${PBS_OCR_BACKEND:-auto}"
 PBS_DATA_DIR="${PBS_DATA_DIR:-$ROOT_DIR/var}"
+PBS_DATABASE_URL="${PBS_DATABASE_URL:-postgresql+psycopg://pbs:pbs@127.0.0.1:5432/pbs}"
 PYTHON_BIN="${PYTHON_BIN:-python3.12}"
 
 log() { printf '\n[run-local] %s\n' "$*"; }
@@ -103,6 +104,7 @@ check_port_free "$WEB_PORT" "web"
 
 log "Requirements OK (python=$PY_VER, node=$NODE_VER)." 
 log "Mode: dev (FastAPI --reload + Next.js dev server)."
+log "Database: $PBS_DATABASE_URL (Postgres required; start one e.g. via 'docker compose -f infra/docker-compose.yml up -d postgres')"
 if [[ -n "${PBS_AUTH_PASSWORD:-}" ]]; then
   log "Auth enabled (PBS_AUTH_PASSWORD is set). Web UI will prompt for login."
 else
@@ -139,6 +141,7 @@ fi
 mkdir -p "$PBS_DATA_DIR"
 
 export PBS_DATA_DIR
+export PBS_DATABASE_URL
 export PBS_OCR_BACKEND
 export PBS_HOST="$API_HOST"
 export PBS_PORT="$API_PORT"
@@ -154,7 +157,7 @@ export NODE_ENV="${NODE_ENV:-development}"
 log "Starting API in dev mode (reload) on http://${API_HOST}:${API_PORT} with PBS_OCR_BACKEND=${PBS_OCR_BACKEND} ..."
 (
   cd "$ROOT_DIR"
-  exec "$VENV_PY" -m uvicorn pbs_api.app:app --host "$API_HOST" --port "$API_PORT" --reload
+  exec "$VENV_PY" -m uvicorn pbs_api.app:create_app --factory --host "$API_HOST" --port "$API_PORT" --reload
 ) >"$ROOT_DIR/var/api.log" 2>&1 &
 API_PID=$!
 
