@@ -281,6 +281,9 @@ docker compose up --build
 This starts Caddy + Next.js web + FastAPI + worker + Postgres. The API uses
 Postgres via `PBS_DATABASE_URL` (required).
 
+Operational details (migrations, startup order, health/readiness checks, local/Compose runbook): see
+[`docs/migrations-and-startup.md`](docs/migrations-and-startup.md).
+
 
 
 ### Tests
