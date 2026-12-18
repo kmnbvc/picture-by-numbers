@@ -16,6 +16,7 @@ WEB_PORT="${WEB_PORT:-3000}"
 PBS_OCR_BACKEND="${PBS_OCR_BACKEND:-auto}"
 PBS_DATA_DIR="${PBS_DATA_DIR:-$ROOT_DIR/var}"
 PBS_DATABASE_URL="${PBS_DATABASE_URL:-postgresql+psycopg://pbs:pbs@127.0.0.1:5432/pbs}"
+export PBS_DATABASE_URL
 PYTHON_BIN="${PYTHON_BIN:-python3.12}"
 
 log() { printf '\n[run-local] %s\n' "$*"; }
@@ -104,7 +105,6 @@ check_port_free "$WEB_PORT" "web"
 
 log "Requirements OK (python=$PY_VER, node=$NODE_VER)." 
 log "Mode: dev (FastAPI --reload + Next.js dev server)."
-log "Database: $PBS_DATABASE_URL (Postgres required; start one e.g. via 'docker compose -f infra/docker-compose.yml up -d postgres')"
 if [[ -n "${PBS_AUTH_PASSWORD:-}" ]]; then
   log "Auth enabled (PBS_AUTH_PASSWORD is set). Web UI will prompt for login."
 else
@@ -119,6 +119,187 @@ if [[ ! -x "$VENV_PY" ]]; then
   exit 1
 fi
 
+db_url_info() {
+  local u="${PBS_DATABASE_URL:-}"
+  local rest="$u"
+  if [[ "$u" == *"://"* ]]; then
+    rest="${u#*://}"
+  fi
+  # rest = [user[:pass]@]host[:port][/db][?...]
+  local creds_host="${rest%%/*}"
+  local dbpart="${rest#*/}"
+  if [[ "$dbpart" == "$rest" ]]; then
+    dbpart=""
+  fi
+  dbpart="${dbpart%%\?*}"
+
+  local user=""
+  local hostport="$creds_host"
+  if [[ "$creds_host" == *"@"* ]]; then
+    local creds="${creds_host%@*}"
+    user="${creds%%:*}"
+    hostport="${creds_host##*@}"
+  fi
+
+  local host="$hostport"
+  local port="5432"
+  if [[ "$hostport" == \[*\]:* ]]; then
+    host="${hostport%%]:*}"
+    host="${host#[}"
+    port="${hostport##*:}"
+  elif [[ "$hostport" == \[*\] ]]; then
+    host="${hostport#[}"
+    host="${host%]}"
+  elif [[ "$hostport" == *:* ]]; then
+    host="${hostport%:*}"
+    port="${hostport##*:}"
+  fi
+
+  printf '%s\n' "$host" "$port" "$user" "$dbpart"
+}
+
+pg_is_ready() {
+  local host="$1" port="$2"
+  "$VENV_PY" -c 'import socket,sys
+host,port=sys.argv[1],int(sys.argv[2])
+s=socket.socket()
+s.settimeout(1)
+try:
+    s.connect((host,port))
+except Exception:
+    sys.exit(1)
+finally:
+    try: s.close()
+    except Exception: pass
+sys.exit(0)' "$host" "$port" >/dev/null 2>&1
+}
+
+db_login_ok() {
+  local url="$1"
+  "$VENV_PY" -c 'import sys
+url=sys.argv[1]
+# psycopg accepts postgresql://, normalize SQLAlchemy-style DSN.
+if "://" in url:
+    scheme, rest = url.split("://", 1)
+    if scheme.startswith("postgresql+"):
+        url = "postgresql://" + rest
+try:
+    import psycopg
+except Exception:
+    # If psycopg is not installed for some reason, do not block startup here.
+    sys.exit(0)
+try:
+    with psycopg.connect(url, connect_timeout=2) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1")
+    sys.exit(0)
+except Exception:
+    sys.exit(1)' "$url" >/dev/null 2>&1
+}
+
+ensure_local_postgres() {
+  local info host port user db password
+  info="$(db_url_info)"
+  host="$(printf '%s\n' "$info" | sed -n '1p')"
+  port="$(printf '%s\n' "$info" | sed -n '2p')"
+  user="$(printf '%s\n' "$info" | sed -n '3p')"
+  db="$(printf '%s\n' "$info" | sed -n '4p')"
+  password="$(printf '%s\n' "$info" | sed -n '5p')"
+  port="${port:-5432}"
+  user="${user:-pbs}"
+  db="${db:-pbs}"
+  password="${password:-pbs}"
+
+  if [[ -z "$host" ]]; then
+    warn "Could not parse PBS_DATABASE_URL (${PBS_DATABASE_URL}); skipping local Postgres auto-start."
+    return 0
+  fi
+
+  if [[ "$host" != "127.0.0.1" && "$host" != "localhost" && "$host" != "::1" ]]; then
+    log "Database host is $host (not local); skipping Docker Postgres auto-start."
+    return 0
+  fi
+
+  if pg_is_ready "$host" "$port"; then
+    if db_login_ok "$PBS_DATABASE_URL"; then
+      log "Postgres is reachable at ${host}:${port}."
+      return 0
+    fi
+    warn "Postgres is reachable at ${host}:${port}, but login with PBS_DATABASE_URL failed (wrong credentials or DB name)."
+  fi
+
+  log "Ensuring local Postgres is running via Docker Compose..."
+  local compose_cmd=()
+  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+    compose_cmd=(docker compose)
+  elif command -v docker-compose >/dev/null 2>&1; then
+    compose_cmd=(docker-compose)
+  else
+    err "Docker Compose is required to auto-start local Postgres (install Docker or start Postgres manually)."
+    exit 1
+  fi
+
+  if [[ ! -f "$ROOT_DIR/infra/docker-compose.yml" ]]; then
+    err "Missing infra/docker-compose.yml; cannot auto-start Postgres."
+    exit 1
+  fi
+
+  # If something else is already listening on the port, prefer a dedicated local
+  # compose Postgres on an alternate port to avoid credential conflicts.
+  local db_port="${PBS_DB_PORT:-}"
+  if [[ -z "$db_port" ]]; then
+    db_port="$port"
+  fi
+  if pg_is_ready "$host" "$db_port" && ! db_login_ok "$PBS_DATABASE_URL"; then
+    # Common case: local Postgres already occupies 5432 with different creds.
+    if [[ "$db_port" == "$port" ]]; then
+      db_port="55432"
+    fi
+    log "Using dedicated Docker Postgres on port ${db_port} (avoids local port/credential conflict)."
+  fi
+  export POSTGRES_PORT="$db_port"
+  PBS_DATABASE_URL="postgresql+psycopg://${user}:${password}@${host}:${db_port}/${db}"
+  export PBS_DATABASE_URL
+
+  # Pass credentials from PBS_DATABASE_URL so the compose Postgres matches.
+  # Use a dedicated compose project for local dev to avoid clashing with an
+  # existing stack/volume that may have been initialized with different creds.
+  local compose_project="${PBS_COMPOSE_PROJECT_NAME:-pbs-local}"
+  local compose_args=(-p "$compose_project" -f "$ROOT_DIR/infra/docker-compose.yml")
+  export POSTGRES_USER="$user"
+  export POSTGRES_PASSWORD="$password"
+  export POSTGRES_DB="$db"
+
+  "${compose_cmd[@]}" "${compose_args[@]}" up -d postgres
+
+  log "Waiting for Postgres container to become ready..."
+  local cid=""
+  cid="$("${compose_cmd[@]}" "${compose_args[@]}" ps -q postgres 2>/dev/null || true)"
+  for i in $(seq 1 60); do
+    if [[ -n "$cid" ]] && command -v docker >/dev/null 2>&1; then
+      if docker exec "$cid" pg_isready -U "$user" -d "$db" >/dev/null 2>&1; then
+        if db_login_ok "$PBS_DATABASE_URL"; then
+          log "Postgres is ready."
+          return 0
+        fi
+      fi
+    fi
+    if pg_is_ready "$host" "$db_port" && db_login_ok "$PBS_DATABASE_URL"; then
+      log "Postgres is ready on ${host}:${db_port}."
+      return 0
+    fi
+    sleep 1
+    cid="$("${compose_cmd[@]}" "${compose_args[@]}" ps -q postgres 2>/dev/null || true)"
+  done
+
+  err "Postgres did not become ready for PBS_DATABASE_URL."
+  err "Check logs: ${compose_cmd[*]} ${compose_args[*]} logs postgres"
+  err "If this uses an existing Docker volume initialized with different credentials, reset it:"
+  err "  ${compose_cmd[*]} ${compose_args[*]} down -v"
+  err "Or run on a fresh port/project: PBS_DB_PORT=55432 PBS_COMPOSE_PROJECT_NAME=pbs-local-2 ./run-local.sh"
+  exit 1
+}
+
 VENV_VER="$($VENV_PY -c 'import sys; print("%d.%d.%d"%sys.version_info[:3])')"
 VENV_MM="$($VENV_PY -c 'import sys; print("%d.%d"%sys.version_info[:2])')"
 if [[ "$VENV_MM" != "3.12" ]]; then
@@ -129,6 +310,9 @@ fi
 log "Installing/updating Python dependencies in existing .venv (editable, dev mode)..."
 "$VENV_PIP" install --upgrade pip >/dev/null
 "$VENV_PIP" install -e "$ROOT_DIR/services/worker" -e "$ROOT_DIR/services/api[dev]"
+
+ensure_local_postgres
+log "Database: $PBS_DATABASE_URL"
 
 # Web deps
 log "Installing web dependencies (apps/web)..."
@@ -161,31 +345,60 @@ log "Starting API in dev mode (reload) on http://${API_HOST}:${API_PORT} with PB
 ) >"$ROOT_DIR/var/api.log" 2>&1 &
 API_PID=$!
 
-# Wait for API readiness (best effort)
-log "Waiting for API readiness..."
+# Wait for API readiness (DB reachable + migrations applied).
+log "Waiting for API readiness (/readyz)..."
 READY=0
+LAST_READY=""
 for i in $(seq 1 60); do
   if ! kill -0 "$API_PID" >/dev/null 2>&1; then
     err "API process exited early. See $ROOT_DIR/var/api.log"
     tail -n 80 "$ROOT_DIR/var/api.log" >&2 || true
     exit 1
   fi
+
+  BODY_FILE="$(mktemp)"
   if command -v curl >/dev/null 2>&1; then
-    if curl -fsS "http://${API_HOST}:${API_PORT}/healthz" >/dev/null 2>&1; then
-      READY=1
-      break
-    fi
+    HTTP_CODE="$(curl -sS --max-time 2 -o "$BODY_FILE" -w "%{http_code}" "http://${API_HOST}:${API_PORT}/readyz" 2>/dev/null || true)"
   else
-    # No curl: assume ready after short delay.
-    sleep 1
+    HTTP_CODE="$("$VENV_PY" -c 'import sys,urllib.request,urllib.error
+host,port,out=sys.argv[1],sys.argv[2],sys.argv[3]
+url=f"http://{host}:{port}/readyz"
+try:
+    r=urllib.request.urlopen(url, timeout=2)
+    body=r.read().decode("utf-8","replace")
+    open(out,"w",encoding="utf-8").write(body)
+    print(r.status)
+except urllib.error.HTTPError as e:
+    body=e.read().decode("utf-8","replace")
+    open(out,"w",encoding="utf-8").write(body)
+    print(e.code)
+except Exception:
+    open(out,"w",encoding="utf-8").write("")
+    print("000")' "$API_HOST" "$API_PORT" "$BODY_FILE" 2>/dev/null || echo 000)"
+  fi
+  BODY="$(tr '\n' ' ' < "$BODY_FILE" 2>/dev/null | head -c 400 || true)"
+  rm -f "$BODY_FILE"
+
+  if [[ "$HTTP_CODE" == "200" ]]; then
     READY=1
     break
   fi
+  if [[ -n "$HTTP_CODE" && "$HTTP_CODE" != "000" ]]; then
+    LAST_READY="HTTP ${HTTP_CODE}: ${BODY}"
+  fi
   sleep 1
 done
+
 if [[ "$READY" != "1" ]]; then
-  warn "API did not report /healthz ready yet; continuing (check $ROOT_DIR/var/api.log)."
+  err "API did not become ready (GET /readyz on http://${API_HOST}:${API_PORT})."
+  if [[ -n "$LAST_READY" ]]; then
+    err "Last readiness response: $LAST_READY"
+  fi
+  err "Check logs: $ROOT_DIR/var/api.log"
+  tail -n 80 "$ROOT_DIR/var/api.log" >&2 || true
+  exit 1
 fi
+log "API is ready."
 
 log "Starting web in dev mode (http://localhost:${WEB_PORT}) ..."
 (
