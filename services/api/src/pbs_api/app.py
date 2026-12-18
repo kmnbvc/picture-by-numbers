@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 from contextlib import asynccontextmanager
@@ -10,17 +11,21 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from psycopg import Error as PsycopgError
 from sqlalchemy.exc import SQLAlchemyError
+import shutil
 
 from . import service
 from .config import Settings
 from .db import Database
+from .observability import capture_exception, configure_logging, init_sentry, install_metrics_middleware, metrics
 from .palettes import PRESETS
 from .schemas import LabelPatch, PaletteRequest, ProjectCreate
 from .storage import ALLOWED_SUFFIXES, Storage
 from .worker import ScanWorker
+
+logger = logging.getLogger("pbs.api")
 
 
 def _db(request: Request) -> Database:
@@ -72,17 +77,41 @@ def _decorate_template(template: dict) -> dict:
 
 def create_app(settings: Settings | None = None, start_worker: bool | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
+    configure_logging(settings.log_level, settings.log_format)
+    init_sentry(
+        dsn=settings.sentry_dsn,
+        environment=settings.sentry_environment,
+        release=settings.sentry_release,
+        service="api",
+    )
     db_error: str | None = None
     try:
         database = Database(settings.database_url, auto_migrate=True)
     except Exception as exc:
         database = None
         db_error = str(exc)
+        logger.exception("database_init_failed")
+        capture_exception(exc)
     storage = Storage(settings.storage_root)
-    worker = ScanWorker(database, storage, settings.ocr_backend, settings.poll_interval) if database is not None else None
+    worker = (
+        ScanWorker(
+            database,
+            storage,
+            settings.ocr_backend,
+            settings.poll_interval,
+            sentry_dsn=settings.sentry_dsn,
+            sentry_environment=settings.sentry_environment,
+            sentry_release=settings.sentry_release,
+        )
+        if database is not None
+        else None
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        # Re-apply after uvicorn's default logging config (uvicorn CLI can override on startup).
+        configure_logging(settings.log_level, settings.log_format)
+        logger.info("api_starting", extra={"ocr_backend": settings.ocr_backend, "worker_enabled": bool(worker and (settings.worker_enabled if start_worker is None else start_worker))})
         stop: threading.Event | None = None
         thread: threading.Thread | None = None
         should_start = settings.worker_enabled if start_worker is None else start_worker
@@ -110,6 +139,7 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
     app.state.db_error = db_error
     app.state.storage = storage
     app.state.worker = worker
+    install_metrics_middleware(app)
 
     app.add_middleware(
         CORSMiddleware,
@@ -139,12 +169,22 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
     async def bad_state(_: Request, exc: service.StateError):
         return JSONResponse(status_code=409, content={"detail": str(exc)})
 
-    async def db_unavailable(_: Request, exc: Exception):
+    async def db_unavailable(request: Request, exc: Exception):
         # DB connection/query failures surface as a clear 503 instead of a 500 traceback.
+        metrics.inc("pbs_api_db_errors_total", 1, {"path": request.url.path})
+        logger.warning("db_unavailable", extra={"path": request.url.path, "reason": str(exc)})
+        capture_exception(exc)
         return JSONResponse(status_code=503, content={"detail": f"Database unavailable: {exc}"})
 
     for _exc in (PsycopgError, SQLAlchemyError, OSError):
         app.add_exception_handler(_exc, db_unavailable)
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception(request: Request, exc: Exception):
+        metrics.inc("pbs_api_unhandled_exceptions_total", 1, {"path": request.url.path})
+        logger.exception("unhandled_exception", extra={"path": request.url.path})
+        capture_exception(exc)
+        return JSONResponse(status_code=500, content={"detail": "Internal Server Error"})
 
     @app.get("/v1/auth/status")
     def auth_status(request: Request) -> dict:
@@ -199,6 +239,37 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
             "migrations": migrations,
         }
 
+    @app.get("/metrics")
+    def metrics_endpoint(request: Request) -> Response:
+        # Prometheus-style text metrics (no auth; expose internally or behind proxy).
+        # Include DB-derived gauges when available (works across API/worker processes).
+        db = getattr(request.app.state, "db", None)
+        if db is not None:
+            try:
+                with db.connect() as conn:
+                    for row in conn.execute("SELECT status, COUNT(*) AS n FROM jobs GROUP BY status"):
+                        metrics.set_gauge("pbs_jobs", float(row["n"]), {"status": str(row["status"])})
+                    for row in conn.execute("SELECT status, COUNT(*) AS n FROM scans GROUP BY status"):
+                        metrics.set_gauge("pbs_scans", float(row["n"]), {"status": str(row["status"])})
+                    total = conn.execute("SELECT COUNT(*) AS n FROM templates").fetchone()["n"]
+                    metrics.set_gauge("pbs_templates_total", float(total))
+                    regions = conn.execute("SELECT COUNT(*) AS n FROM regions WHERE needs_review = 1").fetchone()["n"]
+                    metrics.set_gauge("pbs_regions_needs_review_total", float(regions))
+            except Exception:
+                # Metrics should still be served even if DB is temporarily unavailable.
+                logger.debug("metrics_db_gauges_unavailable", exc_info=True)
+
+        # Basic storage visibility (helps confirm volume/limits operationally).
+        try:
+            usage = shutil.disk_usage(str(request.app.state.settings.data_dir))
+            metrics.set_gauge("pbs_storage_disk_total_bytes", float(usage.total))
+            metrics.set_gauge("pbs_storage_disk_used_bytes", float(usage.used))
+            metrics.set_gauge("pbs_storage_disk_free_bytes", float(usage.free))
+        except Exception:
+            logger.debug("metrics_disk_usage_unavailable", exc_info=True)
+        metrics.set_gauge("pbs_upload_max_bytes", float(request.app.state.settings.max_upload_bytes))
+        return Response(metrics.render_prometheus(), media_type="text/plain; version=0.0.4; charset=utf-8")
+
     # --- projects and uploads ---------------------------------------------
 
     @app.get("/v1/palettes", dependencies=auth)
@@ -238,8 +309,18 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
         limit = request.app.state.settings.max_upload_bytes
         data = await file.read(limit + 1)
         if len(data) > limit:
+            metrics.inc(
+                "pbs_upload_rejected_total",
+                1,
+                {"reason": "too_large", "suffix": suffix or "unknown"},
+            )
+            logger.warning(
+                "upload_rejected",
+                extra={"reason": "too_large", "bytes": len(data), "limit": limit, "path": str(request.url.path)},
+            )
             raise HTTPException(status_code=413, detail="upload exceeds size limit")
         if not data:
+            metrics.inc("pbs_upload_rejected_total", 1, {"reason": "empty", "suffix": suffix or "unknown"})
             raise HTTPException(status_code=422, detail="empty upload")
 
         quad = None
@@ -255,7 +336,14 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
                 scan = service.create_scan(conn, project_id, file.filename or "source.jpg", quad=quad)
                 _storage(request).write(scan["source_key"], data)
         except service.StateError as exc:
+            metrics.inc("pbs_upload_rejected_total", 1, {"reason": "invalid_input", "suffix": suffix or "unknown"})
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        metrics.inc("pbs_uploads_total", 1, {"suffix": suffix or "unknown"})
+        metrics.inc("pbs_upload_bytes_total", len(data), {"suffix": suffix or "unknown"})
+        logger.info(
+            "scan_uploaded",
+            extra={"scan_id": scan.get("id"), "bytes": len(data), "path": str(request.url.path)},
+        )
         return scan
 
     @app.get("/v1/scans/{scan_id}", dependencies=auth)
@@ -455,6 +543,8 @@ def main() -> None:
         factory=True,
         host=os.getenv("PBS_HOST", "127.0.0.1"),
         port=int(os.getenv("PBS_PORT", "8000")),
+        log_config=None,  # keep our JSON logging/formatting
+        access_log=False,  # we emit structured request logs via middleware
     )
 
 

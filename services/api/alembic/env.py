@@ -18,7 +18,9 @@ from pbs_api.db import _normalize_database_url
 from pbs_api.models import Base
 
 config = context.config
-if config.config_file_name is not None:
+# When running inside the API/worker we configure logging ourselves (JSON).
+# Skip alembic.ini fileConfig in that case so it doesn't clobber app handlers.
+if config.config_file_name is not None and config.attributes.get("configure_logger", True):
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata

@@ -159,6 +159,8 @@ class Database:
 
         cfg_path = Path(__file__).resolve().parents[2] / "alembic.ini"
         cfg = Config(str(cfg_path))
+        # Prevent alembic.ini from overriding the app's structured logging.
+        cfg.attributes["configure_logger"] = False
         cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[2] / "alembic"))
         cfg.set_main_option("sqlalchemy.url", self.sqlalchemy_url)
         command.upgrade(cfg, "head")
@@ -171,6 +173,7 @@ class Database:
         if not cfg_path.is_file() or not scripts_path.is_dir():
             return None
         cfg = Config(str(cfg_path))
+        cfg.attributes["configure_logger"] = False
         cfg.set_main_option("script_location", str(scripts_path))
         cfg.set_main_option("sqlalchemy.url", self.sqlalchemy_url)
         return cfg

@@ -28,6 +28,12 @@ class Settings:
     auth_password: str = ""
     # Postgres connection URL (required for runtime).
     database_url: str = ""
+    # Observability
+    log_level: str = "INFO"
+    log_format: str = "json"  # json|plain
+    sentry_dsn: str = ""
+    sentry_environment: str = ""
+    sentry_release: str = ""
 
     @property
     def storage_root(self) -> Path:
@@ -43,4 +49,9 @@ class Settings:
             max_upload_bytes=int(os.getenv("PBS_MAX_UPLOAD_BYTES", str(25 * 1024 * 1024))),
             auth_password=os.getenv("PBS_AUTH_PASSWORD", ""),
             database_url=os.getenv("PBS_DATABASE_URL", ""),
+            log_level=os.getenv("PBS_LOG_LEVEL", "INFO"),
+            log_format=os.getenv("PBS_LOG_FORMAT", "json"),
+            sentry_dsn=os.getenv("PBS_SENTRY_DSN", os.getenv("SENTRY_DSN", "")),
+            sentry_environment=os.getenv("PBS_SENTRY_ENVIRONMENT", os.getenv("SENTRY_ENVIRONMENT", "")),
+            sentry_release=os.getenv("PBS_SENTRY_RELEASE", os.getenv("SENTRY_RELEASE", "")),
         )

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 
 from pbs_spike.ocr import DigitOCR, build_ocr
 from pbs_spike.scan import run_scan
@@ -11,6 +12,7 @@ from pbs_spike.scan import run_scan
 from . import db, service
 from .config import Settings
 from .db import Database
+from .observability import capture_exception, configure_logging, init_sentry, metrics
 from .storage import Storage
 
 logger = logging.getLogger("pbs.worker")
@@ -24,6 +26,10 @@ class ScanWorker:
         ocr_backend: str = "auto",
         poll_interval: float = 0.5,
         max_attempts: int = 3,
+        *,
+        sentry_dsn: str = "",
+        sentry_environment: str = "",
+        sentry_release: str = "",
     ) -> None:
         self.db = database
         self.storage = storage
@@ -31,6 +37,9 @@ class ScanWorker:
         self.poll_interval = poll_interval
         self.max_attempts = max_attempts
         self._ocr: DigitOCR | None = None
+        self.sentry_dsn = sentry_dsn
+        self.sentry_environment = sentry_environment
+        self.sentry_release = sentry_release
 
     def _ocr_engine(self) -> DigitOCR:
         # Loaded lazily: initialising PaddleOCR is expensive and only needed
@@ -48,6 +57,9 @@ class ScanWorker:
             return False
 
         scan_id = int(job["ref_id"])
+        job_id = int(job["id"])
+        started = time.perf_counter()
+        logger.info("job_started", extra={"job_id": job_id, "scan_id": scan_id, "kind": job.get("kind")})
         try:
             if job["kind"] != "scan":
                 raise ValueError(f"unknown job kind: {job['kind']}")
@@ -61,21 +73,45 @@ class ScanWorker:
             )
             with self.db.connect() as conn:
                 service.persist_scan_result(conn, scan_id, result, self.storage)
-                db.finish_job(conn, int(job["id"]), "done")
-            logger.info("scan %s ready (%d regions)", scan_id, len(result["regions"]))
+                db.finish_job(conn, job_id, "done")
+            duration = time.perf_counter() - started
+            metrics.inc("pbs_scan_jobs_total", 1, {"status": "done", "kind": str(job.get("kind"))})
+            metrics.observe_duration("pbs_scan_job_duration_seconds", duration, {"status": "done"})
+            logger.info(
+                "scan_ready",
+                extra={
+                    "job_id": job_id,
+                    "scan_id": scan_id,
+                    "duration_ms": round(duration * 1000, 2),
+                    "status": "done",
+                },
+            )
         except Exception as exc:  # keep the worker alive on bad uploads
-            logger.exception("scan %s failed", scan_id)
+            duration = time.perf_counter() - started
+            logger.exception("scan_failed", extra={"job_id": job_id, "scan_id": scan_id, "duration_ms": round(duration * 1000, 2)})
+            capture_exception(exc)
             with self.db.connect() as conn:
                 if int(job["attempts"]) < self.max_attempts:
                     delay = max(1, 2 ** (int(job["attempts"]) - 1))
-                    db.requeue_job(conn, int(job["id"]), delay, str(exc))
+                    db.requeue_job(conn, job_id, delay, str(exc))
                     conn.execute(
                         "UPDATE scans SET status = 'queued', error = ?, updated_at = ? WHERE id = ?",
                         (str(exc)[:2000], db.utc_now(), scan_id),
                     )
+                    metrics.inc("pbs_scan_jobs_total", 1, {"status": "retry", "kind": str(job.get("kind"))})
+                    logger.warning(
+                        "scan_requeued",
+                        extra={"job_id": job_id, "scan_id": scan_id, "attempts": int(job["attempts"]), "reason": str(exc)[:500]},
+                    )
                 else:
-                    db.finish_job(conn, int(job["id"]), "failed", str(exc))
+                    db.finish_job(conn, job_id, "failed", str(exc))
                     service.fail_scan(conn, scan_id, str(exc))
+                    metrics.inc("pbs_scan_jobs_total", 1, {"status": "failed", "kind": str(job.get("kind"))})
+                    metrics.observe_duration("pbs_scan_job_duration_seconds", duration, {"status": "failed"})
+                    logger.error(
+                        "scan_failed_terminal",
+                        extra={"job_id": job_id, "scan_id": scan_id, "attempts": int(job["attempts"])},
+                    )
         return True
 
     def run_forever(self, stop_event: threading.Event | None = None) -> None:
@@ -93,11 +129,18 @@ class ScanWorker:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     settings = Settings.from_env()
+    configure_logging(settings.log_level, settings.log_format)
+    init_sentry(
+        dsn=settings.sentry_dsn,
+        environment=settings.sentry_environment,
+        release=settings.sentry_release,
+        service="worker",
+    )
     try:
         database = Database(settings.database_url, auto_migrate=True)
     except Exception as exc:
+        capture_exception(exc)
         raise SystemExit(f"pbs-worker: database migration/startup check failed: {exc}") from exc
 
     readiness = database.readiness_status()
@@ -109,13 +152,18 @@ def main() -> None:
         Storage(settings.storage_root),
         settings.ocr_backend,
         settings.poll_interval,
+        sentry_dsn=settings.sentry_dsn,
+        sentry_environment=settings.sentry_environment,
+        sentry_release=settings.sentry_release,
     )
     logger.info(
-        "pbs-worker ready (data_dir=%s ocr=%s db=%s migrations=%s)",
-        settings.data_dir,
-        settings.ocr_backend,
-        readiness.get("checks", {}).get("db", {}).get("ok"),
-        readiness.get("checks", {}).get("migrations", {}).get("ok"),
+        "worker_ready",
+        extra={
+            "path": str(settings.data_dir),
+            "ocr_backend": settings.ocr_backend,
+            "db_ok": readiness.get("checks", {}).get("db", {}).get("ok"),
+            "migrations_ok": readiness.get("checks", {}).get("migrations", {}).get("ok"),
+        },
     )
     try:
         worker.run_forever()

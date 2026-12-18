@@ -1,10 +1,21 @@
 :{$PORT:8080} {
     encode gzip zstd
 
+    # Align reverse-proxy body limit with API's PBS_MAX_UPLOAD_BYTES (default 25MB).
+    request_body {
+        max_size {$PBS_MAX_UPLOAD_BYTES:26214400}
+    }
+
     handle /v1/* {
         reverse_proxy api:8000
     }
     handle /healthz {
+        reverse_proxy api:8000
+    }
+    handle /readyz {
+        reverse_proxy api:8000
+    }
+    handle /metrics {
         reverse_proxy api:8000
     }
     handle /docs* {

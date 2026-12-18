@@ -27,6 +27,14 @@ services:
       PBS_OCR_BACKEND: ${PBS_OCR_BACKEND:-none}
       PBS_WORKER: "0"
       PBS_AUTH_PASSWORD: ${PBS_AUTH_PASSWORD:-}
+      PBS_MAX_UPLOAD_BYTES: ${PBS_MAX_UPLOAD_BYTES:-26214400}
+      PBS_LOG_LEVEL: ${PBS_LOG_LEVEL:-INFO}
+      PBS_LOG_FORMAT: ${PBS_LOG_FORMAT:-json}
+      PBS_SENTRY_DSN: ${PBS_SENTRY_DSN:-}
+      PBS_SENTRY_ENVIRONMENT: ${PBS_SENTRY_ENVIRONMENT:-}
+      PBS_SENTRY_RELEASE: ${PBS_SENTRY_RELEASE:-}
+      PBS_HOST: 0.0.0.0
+      PBS_PORT: "8000"
     volumes:
       - app_data:/data
     depends_on:
@@ -34,7 +42,7 @@ services:
         condition: service_healthy
     expose:
       - "8000"
-    command: ["uvicorn", "pbs_api.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["pbs-api"]
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request; r=urllib.request.urlopen('http://localhost:8000/readyz', timeout=2); raise SystemExit(0 if r.status < 400 else 1)\""]
       interval: 10s
@@ -51,6 +59,11 @@ services:
       PBS_DATABASE_URL: postgresql://${POSTGRES_USER:-pbs}:${POSTGRES_PASSWORD:-pbs}@postgres:5432/${POSTGRES_DB:-pbs}
       PBS_OCR_BACKEND: ${PBS_OCR_BACKEND:-auto}
       PBS_AUTH_PASSWORD: ${PBS_AUTH_PASSWORD:-}
+      PBS_LOG_LEVEL: ${PBS_LOG_LEVEL:-INFO}
+      PBS_LOG_FORMAT: ${PBS_LOG_FORMAT:-json}
+      PBS_SENTRY_DSN: ${PBS_SENTRY_DSN:-}
+      PBS_SENTRY_ENVIRONMENT: ${PBS_SENTRY_ENVIRONMENT:-}
+      PBS_SENTRY_RELEASE: ${PBS_SENTRY_RELEASE:-}
     volumes:
       - app_data:/data
     depends_on:
@@ -78,6 +91,7 @@ services:
     image: caddy:2-alpine
     environment:
       PORT: ${PORT:-8080}
+      PBS_MAX_UPLOAD_BYTES: ${PBS_MAX_UPLOAD_BYTES:-26214400}
     ports:
       - "${PORT:-8080}:8080"
     volumes:

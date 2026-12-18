@@ -175,6 +175,13 @@ until curl -fsS "${BASE_URL}/healthz" >/dev/null 2>&1; do
 done
 ok "Caddy -> API /healthz"
 
+# Readiness + metrics through Caddy
+curl -fsS "${BASE_URL}/readyz" >/dev/null
+ok "Caddy -> API /readyz"
+metrics_text="$(curl -fsS "${BASE_URL}/metrics")"
+printf '%s' "$metrics_text" | grep -q "pbs_http_requests_total" || { err "/metrics missing pbs_http_requests_total"; exit 1; }
+ok "Caddy -> API /metrics"
+
 # Auth status through Caddy (also proves /v1 routing)
 auth_status="$(curl -fsS "${BASE_URL}/v1/auth/status")"
 printf '%s\n' "$auth_status" | python3 -m json.tool >/dev/null

@@ -48,6 +48,11 @@ Environment variables:
 | `PBS_POLL_INTERVAL` | `0.5` | Worker queue poll interval in seconds |
 | `PBS_MAX_UPLOAD_BYTES` | `26214400` | Upload cap (25 MB) |
 | `PBS_HOST` / `PBS_PORT` | `127.0.0.1` / `8000` | `pbs-api` bind address |
+| `PBS_LOG_LEVEL` | `INFO` | Log level for API/worker |
+| `PBS_LOG_FORMAT` | `json` | `json` (structured) or `plain` |
+| `PBS_SENTRY_DSN` | *(empty)* | Optional Sentry DSN (enables error reporting when SDK installed) |
+| `PBS_SENTRY_ENVIRONMENT` | *(empty)* | Sentry environment tag |
+| `PBS_SENTRY_RELEASE` | *(empty)* | Sentry release tag |
 
 All file state lives under `PBS_DATA_DIR`:
 
@@ -56,12 +61,20 @@ var/storage/scans/<id>/source.jpg, rectified.png, label.png, outline.png, tokens
 var/storage/templates/<id>/label.png, outline.png, export.png
 ```
 
+## Observability
+
+- **Structured logs**: API and worker emit JSON logs by default (`PBS_LOG_FORMAT=json`) with request/job fields (`request_id`, `scan_id`, `job_id`, status, duration).
+- **Sentry (optional)**: set `PBS_SENTRY_DSN` to enable exception reporting. The SDK is optional; if it's not installed, startup logs a warning and continues.
+- **Metrics**: `GET /metrics` exposes Prometheus-style counters/gauges (HTTP request totals/latency, upload bytes/rejections, scan job outcomes, and DB-derived scan/job/template gauges).
+- **Request IDs**: API responses include `X-Request-ID` (or use the incoming `X-Request-ID` header) to correlate logs.
+
 ## API
 
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/healthz` | Liveness |
 | `GET` | `/readyz` | Readiness (DB + migrations) |
+| `GET` | `/metrics` | Prometheus-style operational metrics |
 | `GET` | `/v1/palettes` | Fixed acrylic presets |
 | `POST` | `/v1/projects` | Create a project |
 | `GET` | `/v1/projects/{id}` | Project and its scans |
