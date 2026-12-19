@@ -41,13 +41,13 @@ filled by tapping.
 | Output | Interactive coloring web app |
 | Palette | Fixed purchasable acrylic preset, manually mapped after scan |
 | Canvas | A4/A3, 1–24 colors, blank printed canvas |
-| Platform | Next.js PWA, self-hosted, low volume |
+| Platform | Next.js web app, self-hosted, low volume |
 
 ## Architecture
 
 ```
 ┌─────────────────────────────────────┐
-│ Next.js PWA                         │
+│ Next.js web app                     │
 │ camera + quality gate + 4-corner    │
 │ cluster review (≤24 labels)         │
 │ palette mapping                     │
@@ -221,9 +221,9 @@ GET    /v1/templates/{id}/export.png
 |---|---|
 | **M0 spike (done)** | Rectification + segmentation + token clustering on 10 synthetic canvases; 10/10 quads, 88/88 regions, 100% cluster purity on labelled tokens. PaddleOCR 3.7 is now the default backend on the pinned Python 3.12 runtime; RapidOCR is retained as an optional A/B backend. |
 | **M1 slice (done)** | Python vertical slice: multipart upload, Postgres-backed async worker, cluster/token/region review, palette mapping, template creation. The Next.js web app (`apps/web`) is the primary UI; see `services/api/README.md`. |
-| **M1 production (next)** | Port the slice to Next.js PWA + FastAPI/SQLAlchemy + Postgres/Alembic + Docker Compose; capture gate and auth |
+| **M1 production (next)** | Port the slice to Next.js web app + FastAPI/SQLAlchemy + Postgres/Alembic + Docker Compose; capture gate and auth |
 | **M2 (weeks 2–3)** | Coloring canvas: raster fills, hit-testing, fill-all, progress, autosave |
-| **M3 (week 3–4)** | Golden-set tuning, capture guidance, PWA polish, error handling |
+| **M3 (week 3–4)** | Golden-set tuning, capture guidance, UI polish, error handling |
 | **Post-MVP** | Legend auto-scan, partially painted canvases, multi-photo stitching, export/share |
 
 ## Risks and mitigations
@@ -240,7 +240,7 @@ GET    /v1/templates/{id}/export.png
 ## Planned repository layout
 
 ```
-apps/web/          Next.js PWA
+apps/web/          Next.js web app
 services/api/      FastAPI
 services/worker/   CV + OCR worker
 packages/shared/   Generated API types
