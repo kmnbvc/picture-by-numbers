@@ -104,8 +104,10 @@ Next.js web app as the primary UI.
 
 ### 1. Capture gate (client)
 
-Reject blur (Laplacian variance), glare (saturated-pixel ratio), resolution < 2000 px,
-and poor canvas coverage. Auto-detect the canvas quad; fall back to draggable 4 corners.
+Client-side quality check before upload (advisory; upload is still allowed): flags low
+resolution (< 1600 px on the short/long source dimensions as captured), blur (low Laplacian
+variance), and possible glare (high saturated-pixel ratio). Auto-detect is used on upload;
+the UI also supports a manual 4-corner quad fallback/adjustment.
 
 ### 2. Rectification (worker)
 
@@ -230,7 +232,7 @@ GET    /v1/templates/{id}/export.png
 |---|---|
 | Cluster impurity (6/9, 3/8) | Purity warnings + token-level correction fallback |
 | Broken outlines | Adaptive threshold, gap closing, watershed, manual split/merge |
-| Tiny digits at A3 | Capture gate enforces resolution; upscale crops 2–4× before OCR |
+| Tiny digits at A3 | Capture gate warns on low-resolution images; token crops are upscaled before OCR |
 | Glare / wrinkles | Illumination normalization; optional TPS dewarp later |
 | Raster memory | Downscaled RGB label PNG for hit-testing; full-res only for segmentation |
 | Kit licensing | Personal-digitization terms; do not redistribute scanned kits |
