@@ -480,15 +480,129 @@ def finalize_scan(conn: Any, storage: Storage, scan_id: int) -> dict:
     return get_template(conn, template_id)
 
 
-def get_template(conn: Any, template_id: int) -> dict:
+def get_template_row(conn: Any, template_id: int) -> dict:
     row = conn.execute("SELECT * FROM templates WHERE id = ?", (template_id,)).fetchone()
     if row is None:
         raise NotFoundError(f"template {template_id} not found")
-    template = dict(row)
+    return dict(row)
+
+
+def list_fills(conn: Any, template_id: int) -> list[dict[str, Any]]:
+    get_template_row(conn, template_id)
+    rows = conn.execute(
+        "SELECT region_id, color_hex, updated_at FROM fills "
+        "WHERE template_id = ? ORDER BY region_id",
+        (template_id,),
+    ).fetchall()
+    return [
+        {
+            "region_id": int(row["region_id"]),
+            "color_hex": row["color_hex"],
+            "updated_at": row["updated_at"],
+        }
+        for row in rows
+    ]
+
+
+def compute_progress(
+    regions: list[dict[str, Any]],
+    number_to_color: dict[str, str],
+    fills: list[dict[str, Any]],
+) -> dict[str, Any]:
+    fill_by_region = {int(f["region_id"]): f["color_hex"] for f in fills}
+    total = len(regions)
+    filled = 0
+    by_number: dict[str, dict[str, Any]] = {}
+    for region in regions:
+        number = region.get("number")
+        if number is None:
+            continue
+        key = str(number)
+        entry = by_number.setdefault(
+            key,
+            {
+                "number": int(number),
+                "color_hex": number_to_color.get(key),
+                "total": 0,
+                "filled": 0,
+            },
+        )
+        entry["total"] += 1
+        if int(region["id"]) in fill_by_region:
+            filled += 1
+            entry["filled"] += 1
+
+    numbers = []
+    for entry in by_number.values():
+        entry["remaining"] = entry["total"] - entry["filled"]
+        entry["done"] = entry["remaining"] == 0
+        numbers.append(entry)
+    numbers.sort(key=lambda item: item["number"])
+    return {
+        "total_regions": total,
+        "filled_regions": filled,
+        "remaining_regions": total - filled,
+        "percent": round((filled / total) * 100, 1) if total else 100.0,
+        "by_number": numbers,
+    }
+
+
+def get_template(conn: Any, template_id: int) -> dict:
+    template = get_template_row(conn, template_id)
     template["number_to_color"] = _load(template["number_to_color_json"], {})
     template["palette"] = get_palette(conn, int(template["scan_id"]))
+    regions = list_regions(conn, int(template["scan_id"]))
+    fills = list_fills(conn, template_id)
+    fill_by_region = {int(f["region_id"]): f["color_hex"] for f in fills}
     template["regions"] = [
-        region | {"color_hex": template["number_to_color"].get(str(region["number"]))}
-        for region in list_regions(conn, int(template["scan_id"]))
+        region
+        | {
+            "target_color_hex": template["number_to_color"].get(str(region["number"])),
+            "filled_color_hex": fill_by_region.get(int(region["id"])),
+        }
+        for region in regions
     ]
+    template["fills"] = fills
+    template["progress"] = compute_progress(
+        regions, template["number_to_color"], fills
+    )
     return template
+
+
+def upsert_fills(
+    conn: Any, template_id: int, fills: list[dict[str, Any]]
+) -> dict[str, Any]:
+    template = get_template_row(conn, template_id)
+    regions = list_regions(conn, int(template["scan_id"]))
+    regions_by_id = {int(r["id"]): r for r in regions}
+    now = utc_now()
+    for item in fills:
+        region_id = int(item["region_id"])
+        color_hex = str(item["color_hex"]).upper()
+        if not HEX_RE.match(color_hex):
+            raise StateError(f"invalid color for region {region_id}: {color_hex}")
+        if region_id not in regions_by_id:
+            raise NotFoundError(f"region {region_id} not found in template {template_id}")
+        existing = conn.execute(
+            "SELECT id FROM fills WHERE template_id = ? AND region_id = ?",
+            (template_id, region_id),
+        ).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE fills SET color_hex = ?, updated_at = ? "
+                "WHERE template_id = ? AND region_id = ?",
+                (color_hex, now, template_id, region_id),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO fills(template_id, region_id, color_hex, updated_at) "
+                "VALUES (?, ?, ?, ?)",
+                (template_id, region_id, color_hex, now),
+            )
+    return get_template(conn, template_id)
+
+
+def clear_fills(conn: Any, template_id: int) -> dict[str, Any]:
+    get_template_row(conn, template_id)
+    conn.execute("DELETE FROM fills WHERE template_id = ?", (template_id,))
+    return get_template(conn, template_id)

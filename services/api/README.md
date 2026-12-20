@@ -92,7 +92,10 @@ var/storage/templates/<id>/label.png, outline.png, export.png
 | `PATCH` | `/v1/scans/{id}/regions/{rid}` | `{label}` — manual region override |
 | `GET/POST` | `/v1/scans/{id}/palette` | Current palette / save `paletteId` or custom `entries` |
 | `POST` | `/v1/scans/{id}/finalize` | Create a template → `201` |
-| `GET` | `/v1/templates/{id}` | Template metadata, palette and artifact URLs |
+| `GET` | `/v1/templates/{id}` | Template metadata, palette, fills, progress and artifact URLs |
+| `GET` | `/v1/templates/{id}/fills` | Current fills and progress |
+| `PUT` | `/v1/templates/{id}/fills` | Batch upsert (`{fills:[{region_id,color_hex}]}`) |
+| `DELETE` | `/v1/templates/{id}/fills` | Clear all fills for a template |
 | `GET` | `/v1/templates/{id}/{label,outline,export}.png` | Template artifacts |
 
 Interactive OpenAPI docs are at `/docs`.
@@ -133,7 +136,6 @@ not download OCR models.
 ## Limitations
 
 - The Next.js UI is the primary client; the old bundled static review UI was retired.
-- No Konva coloring canvas, fills, undo/redo or autosave yet (M2). The `fills` table
-  exists but is unused.
+- Fills are persisted by the M2 endpoints below; the interactive coloring UI lives in `apps/web`.
 - Token crops are 32×32 normalized images upscaled for display; review ergonomics
   can still be improved on real scans.

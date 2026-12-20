@@ -2,6 +2,7 @@ import type {
   AuthStatus,
   Cluster,
   ClustersResponse,
+  FillsResponse,
   PalettePreset,
   PaletteRecord,
   PaletteResponse,
@@ -117,4 +118,13 @@ export const client = {
     request<PaletteRecord>(`/v1/scans/${scanId}/palette`, { method: "POST", ...jsonBody(payload) }),
   finalize: (scanId: number) => request<Template>(`/v1/scans/${scanId}/finalize`, { method: "POST" }),
   getTemplate: (scanId: number) => request<Template>(`/v1/scans/${scanId}/template`),
+  getTemplateById: (templateId: number) => request<Template>(`/v1/templates/${templateId}`),
+  getFills: (templateId: number) => request<FillsResponse>(`/v1/templates/${templateId}/fills`),
+  putFills: (templateId: number, fills: { region_id: number; color_hex: string }[]) =>
+    request<FillsResponse>(`/v1/templates/${templateId}/fills`, {
+      method: "PUT",
+      ...jsonBody({ fills }),
+    }),
+  clearFills: (templateId: number) =>
+    request<FillsResponse>(`/v1/templates/${templateId}/fills`, { method: "DELETE" }),
 };

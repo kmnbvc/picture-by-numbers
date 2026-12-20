@@ -285,3 +285,83 @@ def test_upload_scan_rejects_invalid_quad(client: TestClient):
     )
     assert response.status_code == 422
     assert "4" in response.json()["detail"]
+
+
+def _finalized_template(client: TestClient) -> dict:
+    scan = ready_scan(client)
+    assert client.patch(f"/v1/scans/{scan['id']}/clusters/0", json={"label": 1}).status_code == 200
+    regions = client.get(f"/v1/scans/{scan['id']}/regions").json()["regions"]
+    for region in regions:
+        if region["needs_review"]:
+            assert client.patch(
+                f"/v1/scans/{scan['id']}/regions/{region['id']}", json={"label": 1}
+            ).status_code == 200
+    assert client.post(
+        f"/v1/scans/{scan['id']}/palette",
+        json={"entries": {"1": "#FF8800"}},
+    ).status_code == 200
+    finalized = client.post(f"/v1/scans/{scan['id']}/finalize")
+    assert finalized.status_code == 201, finalized.text
+    return finalized.json()
+
+
+def test_template_fills_apply_and_clear(client: TestClient):
+    template = _finalized_template(client)
+    template_id = template["id"]
+    assert template["fills"] == []
+    assert template["progress"]["filled_regions"] == 0
+    assert template["progress"]["percent"] == 0.0
+    assert template["progress"]["by_number"] == [
+        {
+            "number": 1,
+            "color_hex": "#FF8800",
+            "total": 20,
+            "filled": 0,
+            "remaining": 20,
+            "done": False,
+        }
+    ]
+
+    # "Apply color" sends one delta per region sharing the selected number.
+    deltas = [
+        {"region_id": region["id"], "color_hex": "#ff8800"}
+        for region in template["regions"]
+    ]
+    applied = client.put(f"/v1/templates/{template_id}/fills", json={"fills": deltas})
+    assert applied.status_code == 200, applied.text
+    body = applied.json()
+    assert len(body["fills"]) == 20
+    assert all(f["color_hex"] == "#FF8800" for f in body["fills"])
+    assert body["progress"]["filled_regions"] == 20
+    assert body["progress"]["percent"] == 100.0
+    assert body["progress"]["by_number"][0]["done"] is True
+
+    fetched = client.get(f"/v1/templates/{template_id}/fills")
+    assert fetched.status_code == 200
+    assert fetched.json()["fills"] == body["fills"]
+
+    decorated = client.get(f"/v1/templates/{template_id}").json()
+    assert decorated["fills"] == body["fills"]
+    assert decorated["progress"] == body["progress"]
+    assert all(
+        region["filled_color_hex"] == "#FF8800"
+        for region in decorated["regions"]
+    )
+
+    bad_hex = client.put(
+        f"/v1/templates/{template_id}/fills",
+        json={"fills": [{"region_id": template["regions"][0]["id"], "color_hex": "red"}]},
+    )
+    assert bad_hex.status_code == 422
+    unknown_region = client.put(
+        f"/v1/templates/{template_id}/fills",
+        json={"fills": [{"region_id": 99999, "color_hex": "#FF8800"}]},
+    )
+    assert unknown_region.status_code == 404
+
+    # "Clear" resets the whole canvas.
+    cleared = client.delete(f"/v1/templates/{template_id}/fills")
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["fills"] == []
+    assert cleared.json()["progress"]["filled_regions"] == 0
+    assert client.get(f"/v1/templates/{template_id}").json()["fills"] == []

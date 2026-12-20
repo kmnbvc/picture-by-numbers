@@ -23,7 +23,7 @@ from .config import Settings
 from .db import Database
 from .observability import capture_exception, configure_logging, init_sentry, install_metrics_middleware, metrics
 from .palettes import PRESETS
-from .schemas import LabelPatch, PaletteRequest, ProjectCreate
+from .schemas import FillBatchRequest, LabelPatch, PaletteRequest, ProjectCreate
 from .storage import ALLOWED_SUFFIXES, Storage
 from .worker import ScanWorker
 
@@ -535,6 +535,24 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
     def template(template_id: int, request: Request) -> dict:
         with _db(request).connect() as conn:
             return _decorate_template(service.get_template(conn, template_id))
+
+    @app.get("/v1/templates/{template_id}/fills", dependencies=auth)
+    def template_fills(template_id: int, request: Request) -> dict:
+        with _db(request).connect() as conn:
+            tpl = service.get_template(conn, template_id)
+            return {"template_id": template_id, "fills": tpl["fills"], "progress": tpl["progress"]}
+
+    @app.put("/v1/templates/{template_id}/fills", dependencies=auth)
+    def put_template_fills(template_id: int, body: FillBatchRequest, request: Request) -> dict:
+        with _db(request).connect() as conn:
+            tpl = service.upsert_fills(conn, template_id, [f.model_dump() for f in body.fills])
+            return {"template_id": template_id, "fills": tpl["fills"], "progress": tpl["progress"]}
+
+    @app.delete("/v1/templates/{template_id}/fills", dependencies=auth)
+    def delete_template_fills(template_id: int, request: Request) -> dict:
+        with _db(request).connect() as conn:
+            tpl = service.clear_fills(conn, template_id)
+            return {"template_id": template_id, "fills": tpl["fills"], "progress": tpl["progress"]}
 
     @app.get("/v1/templates/{template_id}/label.png", dependencies=auth)
     def template_label(template_id: int, request: Request) -> FileResponse:

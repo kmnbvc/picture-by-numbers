@@ -1,7 +1,8 @@
-"""Request bodies for the M1 API."""
+"""Request bodies for the API."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from pbs_spike.config import MAX_NUMBERS
@@ -25,3 +26,19 @@ class PaletteRequest(BaseModel):
         if (self.paletteId is None) == (self.entries is None):
             raise ValueError("provide either paletteId or entries")
         return self
+
+
+class FillDelta(BaseModel):
+    region_id: int = Field(ge=1)
+    color_hex: str = Field(min_length=7, max_length=7)
+
+    @model_validator(mode="after")
+    def valid_hex(self) -> "FillDelta":
+        if not re.match(r"^#[0-9a-fA-F]{6}$", self.color_hex):
+            raise ValueError("color_hex must be #RRGGBB")
+        self.color_hex = self.color_hex.upper()
+        return self
+
+
+class FillBatchRequest(BaseModel):
+    fills: list[FillDelta] = Field(default_factory=list, max_length=10000)

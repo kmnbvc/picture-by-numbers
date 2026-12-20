@@ -118,6 +118,31 @@ export interface PaletteResponse { palette: PaletteRecord | null; }
 
 export interface TemplateRegion extends Region {
   color_hex?: string;
+  target_color_hex?: string | null;
+  filled_color_hex?: string | null;
+}
+
+export interface Fill {
+  region_id: number;
+  color_hex: string;
+  updated_at: string;
+}
+
+export interface FillProgressNumber {
+  number: number;
+  color_hex?: string | null;
+  total: number;
+  filled: number;
+  remaining: number;
+  done: boolean;
+}
+
+export interface FillProgress {
+  total_regions: number;
+  filled_regions: number;
+  remaining_regions: number;
+  percent: number;
+  by_number: FillProgressNumber[];
 }
 
 export interface Template {
@@ -133,7 +158,15 @@ export interface Template {
   created_at: string;
   palette: PaletteRecord | null;
   regions: TemplateRegion[];
+  fills: Fill[];
+  progress: FillProgress;
   urls: { label: string; outline: string; export: string };
+}
+
+export interface FillsResponse {
+  template_id: number;
+  fills: Fill[];
+  progress: FillProgress;
 }
 
 export interface RegionAtResponse { raster_id: number | null; region: Region | null; }

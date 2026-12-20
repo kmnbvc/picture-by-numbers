@@ -702,7 +702,7 @@ export default function Home() {
           />
         )}
 
-        {template && <TemplateSection template={template} />}
+        {template && <TemplateSection template={template} onTemplateChange={setTemplate} />}
         </>
         )}
       </main>

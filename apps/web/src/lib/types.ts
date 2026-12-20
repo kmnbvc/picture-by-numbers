@@ -17,6 +17,11 @@ export type {
   PaletteRecord,
   PaletteResponse,
   Template,
+  TemplateRegion,
+  Fill,
+  FillProgress,
+  FillProgressNumber,
+  FillsResponse,
   RegionAtResponse,
   AuthStatus,
 } from "@shared/api-types";
