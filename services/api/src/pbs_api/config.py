@@ -15,6 +15,11 @@ def _bool(name: str, default: bool) -> bool:
     return default if value is None else value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _csv(name: str, default: str) -> list[str]:
+    raw = os.getenv(name, default)
+    return [item.strip() for item in raw.split(",") if item.strip()]
+
+
 @dataclass(frozen=True)
 class Settings:
     data_dir: Path = DEFAULT_DATA_DIR
@@ -26,6 +31,10 @@ class Settings:
     max_upload_bytes: int = 25 * 1024 * 1024
     # Optional single-password gate for the M1 production slice.
     auth_password: str = ""
+    # Mark auth cookie Secure (set true when served over HTTPS). Default false for local HTTP.
+    auth_cookie_secure: bool = False
+    # CORS allowlist for browser clients calling the API directly.
+    cors_origins: tuple[str, ...] = ("http://localhost:3000", "http://127.0.0.1:3000")
     # Postgres connection URL (required for runtime).
     database_url: str = ""
     # Observability
@@ -48,6 +57,8 @@ class Settings:
             poll_interval=float(os.getenv("PBS_POLL_INTERVAL", "0.5")),
             max_upload_bytes=int(os.getenv("PBS_MAX_UPLOAD_BYTES", str(25 * 1024 * 1024))),
             auth_password=os.getenv("PBS_AUTH_PASSWORD", ""),
+            auth_cookie_secure=_bool("PBS_AUTH_COOKIE_SECURE", False),
+            cors_origins=tuple(_csv("PBS_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")),
             database_url=os.getenv("PBS_DATABASE_URL", ""),
             log_level=os.getenv("PBS_LOG_LEVEL", "INFO"),
             log_format=os.getenv("PBS_LOG_FORMAT", "json"),

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hmac
+import hashlib
 import json
 import logging
 import os
@@ -26,6 +28,8 @@ from .storage import ALLOWED_SUFFIXES, Storage
 from .worker import ScanWorker
 
 logger = logging.getLogger("pbs.api")
+
+AUTH_COOKIE_NAME = "pbs_auth"
 
 
 def _db(request: Request) -> Database:
@@ -143,17 +147,22 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=os.getenv("PBS_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(","),
+        allow_origins=list(settings.cors_origins),
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
     )
 
+    def _auth_token(password: str) -> str:
+        # Don't store the raw password in the cookie value.
+        return hashlib.sha256(f"pbs-auth:{password}".encode("utf-8")).hexdigest()
+
     def _is_authenticated(request: Request) -> bool:
         password = request.app.state.settings.auth_password
         if not password:
             return True
-        return request.cookies.get("pbs_auth") == password
+        token = request.cookies.get(AUTH_COOKIE_NAME, "")
+        return hmac.compare_digest(token, _auth_token(password))
 
     def require_auth(request: Request) -> None:
         if not _is_authenticated(request):
@@ -196,16 +205,29 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
         password = request.app.state.settings.auth_password
         if not password:
             return {"ok": True, "auth": "disabled", "auth_enabled": False, "authenticated": True}
-        if body.get("password") != password:
+        supplied = body.get("password") if isinstance(body, dict) else None
+        if not isinstance(supplied, str) or not hmac.compare_digest(supplied, password):
             raise HTTPException(status_code=401, detail="invalid password")
         response = JSONResponse({"ok": True, "auth_enabled": True, "authenticated": True})
-        response.set_cookie("pbs_auth", password, httponly=True, samesite="lax", path="/")
+        response.set_cookie(
+            AUTH_COOKIE_NAME,
+            _auth_token(password),
+            httponly=True,
+            samesite="lax",
+            secure=bool(request.app.state.settings.auth_cookie_secure),
+            path="/",
+        )
         return response
 
     @app.post("/v1/auth/logout")
-    def logout() -> JSONResponse:
+    def logout(request: Request) -> JSONResponse:
         response = JSONResponse({"ok": True})
-        response.delete_cookie("pbs_auth", path="/")
+        response.delete_cookie(
+            AUTH_COOKIE_NAME,
+            path="/",
+            secure=bool(request.app.state.settings.auth_cookie_secure),
+            samesite="lax",
+        )
         return response
 
     # --- health ------------------------------------------------------------

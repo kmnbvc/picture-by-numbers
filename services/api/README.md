@@ -47,6 +47,9 @@ Environment variables:
 | `PBS_WORKER` | `1` | Start the worker thread inside the API process |
 | `PBS_POLL_INTERVAL` | `0.5` | Worker queue poll interval in seconds |
 | `PBS_MAX_UPLOAD_BYTES` | `26214400` | Upload cap (25 MB) |
+| `PBS_AUTH_PASSWORD` | *(empty)* | Optional single-password gate (empty disables auth) |
+| `PBS_AUTH_COOKIE_SECURE` | `0` | Set to `1` when served over HTTPS so the auth cookie is marked `Secure` |
+| `PBS_CORS_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | CORS allowlist (needed only for direct cross-origin browser API calls) |
 | `PBS_HOST` / `PBS_PORT` | `127.0.0.1` / `8000` | `pbs-api` bind address |
 | `PBS_LOG_LEVEL` | `INFO` | Log level for API/worker |
 | `PBS_LOG_FORMAT` | `json` | `json` (structured) or `plain` |

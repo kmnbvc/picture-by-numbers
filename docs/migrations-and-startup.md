@@ -17,6 +17,8 @@ Common runtime settings (`services/api/src/pbs_api/config.py`):
 - `PBS_POLL_INTERVAL` (default: `0.5`)
 - `PBS_MAX_UPLOAD_BYTES` (default: `26214400`, 25 MB) — API upload size cap; requests above this return `413`
 - `PBS_AUTH_PASSWORD` (optional) — enables single-password auth gate
+- `PBS_AUTH_COOKIE_SECURE` (`1`/`0`, default: `0`) — mark auth cookie `Secure` for HTTPS deployments
+- `PBS_CORS_ORIGINS` (comma-separated) — browser CORS allowlist when the API is called cross-origin
 - `PBS_LOG_LEVEL` (default: `INFO`), `PBS_LOG_FORMAT` (`json`|`plain`)
 - `PBS_SENTRY_DSN` (+ optional `PBS_SENTRY_ENVIRONMENT`, `PBS_SENTRY_RELEASE`) — enables Sentry error reporting when SDK is installed
 
