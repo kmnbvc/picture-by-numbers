@@ -107,13 +107,15 @@ Key takeaways:
 - Token grouping uses a fixed DBSCAN epsilon tuned for the synthetic font size.
 - `--quad-mode gt` exists only for diagnosis; the reported run uses detected quads.
 
-## Next steps (M1)
+## Implemented API flow
 
-The M1 slice is implemented in `services/api/README.md`: `run_scan` (this
+The M1/M2 slice is implemented in `services/api/README.md`: `run_scan` (this
 package's API-friendly pipeline entry point) runs behind a FastAPI job queue,
-with cluster/token/region review, palette mapping and template creation.
+with cluster/token/region review, palette mapping, template creation and
+persistent coloring fills.
+
+Remaining validation work:
 
 1. Collect 30 real blank A4/A3 canvas photos across a few kits and lighting conditions.
 2. Re-run with real ground truth; tune thresholds and OCR confidence cut-offs.
 3. Verify the review UI on real scans; refine crop thumbnails and confidence cut-offs.
-4. Wire persistent fills for M2.

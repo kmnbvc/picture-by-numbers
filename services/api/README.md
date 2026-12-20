@@ -1,9 +1,9 @@
 # Picture by Numbers API
 
-FastAPI service for the scan flow: **upload → async worker → cluster/token/region
-review → palette mapping → template creation**. It reuses the M0 CV pipeline
-(`pbs_spike.scan.run_scan`) and adds persistence, a job queue, and the API used by
-the Next.js web app (`apps/web`).
+FastAPI service for the scan and coloring flow: **upload → async worker →
+cluster/token/region review → palette mapping → template creation → fills**.
+It reuses the M0 CV pipeline (`pbs_spike.scan.run_scan`) and adds persistence, a
+job queue, and the API used by the Next.js web app (`apps/web`).
 
 The API uses **PostgreSQL** for persistence (configured via `PBS_DATABASE_URL`).
 
@@ -136,6 +136,6 @@ not download OCR models.
 ## Limitations
 
 - The Next.js UI is the primary client; the old bundled static review UI was retired.
-- Fills are persisted by the M2 endpoints below; the interactive coloring UI lives in `apps/web`.
+- Fills are persisted by the M2 endpoints documented above; the interactive coloring UI lives in `apps/web`.
 - Token crops are 32×32 normalized images upscaled for display; review ergonomics
   can still be improved on real scans.

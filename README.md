@@ -4,15 +4,16 @@ Digitize a printed paint-by-numbers canvas into an interactive web coloring page
 
 > **Status:** M0 spike, the M1 scan slice, the M1 production port, and the M2 coloring canvas are implemented. See
 > `services/worker/README.md` for the CV spike, `services/api/README.md` for the
-> runnable upload → review → palette → template flow, `docs/migrations-and-startup.md`
+> runnable upload → review → palette → template → fills flow,
+> `docs/migrations-and-startup.md`
 > for the Compose/deployment runbook, and `artifacts/m0_report.md` for the latest M0 metrics.
 
 ## Overview
 
 The app takes a photo of a blank printed paint-by-numbers canvas (A4/A3, 1–24 colors),
 recognizes the number printed in every region, lets the user map each number to a fixed
-acrylic paint color, and turns the result into an interactive canvas where regions are
-filled by tapping.
+acrylic paint color, and turns the result into an interactive canvas where the user selects
+a number and applies its color to all matching regions.
 
 ### Flow
 
@@ -21,8 +22,9 @@ filled by tapping.
    extract region polygons and a region-ID raster.
 3. **Recognize** — cluster digit crops by shape; the user confirms up to 24 clusters
    instead of hundreds of regions.
-4. **Map palette** — assign a color from a fixed 24/36/48 acrylic preset to each number.
-5. **Color** — tap regions to fill, "fill all with N", track progress, autosave.
+4. **Map palette** — assign a color from a fixed acrylic preset to each number.
+5. **Color** — select a region/number, apply its color to that number, fill or clear the
+   canvas, and track progress.
 
 ### Non-goals (v1)
 
@@ -51,7 +53,8 @@ filled by tapping.
 │ camera + quality gate + 4-corner    │
 │ cluster review (≤24 labels)         │
 │ palette mapping                     │
-│ coloring canvas (Konva + raster)    │
+│ coloring canvas (native canvas +    │
+│ RGB-encoded label raster)           │
 └───────────────┬─────────────────────┘
                 │ multipart upload / poll 1s
 ┌───────────────▼─────────────────────┐
@@ -92,13 +95,13 @@ Next.js web app as the primary UI.
 
 | Layer | Choice |
 |---|---|
-| Frontend | Next.js 15 + TypeScript, Tailwind + shadcn/ui, Konva, TanStack Query, `getUserMedia` |
+| Frontend | Next.js 15 + TypeScript, native Canvas API, `getUserMedia` |
 | API | FastAPI + Pydantic v2 + SQLAlchemy 2 + Alembic |
 | Worker | Python 3.12.x (pinned), OpenCV headless, scikit-image, NumPy, Shapely, scikit-learn, PaddleOCR, ONNX Runtime |
-| Database | PostgreSQL 16 (JSONB, `SKIP LOCKED` job queue) |
+| Database | PostgreSQL 16 (`SKIP LOCKED` job queue) |
 | Storage | Docker volume for MVP → S3/R2 later |
 | Infra | Docker Compose (Caddy + web + api + worker + postgres) on 2 vCPU / 4 GB |
-| Observability | Sentry, structured JSON logs, golden-set regression script |
+| Observability | Optional Sentry, structured JSON logs, Prometheus-style metrics |
 
 ## Scan pipeline
 
@@ -147,52 +150,67 @@ low-confidence cluster are marked `needs_review`.
 ### 6. Palette mapping
 
 Show distinct numbers with counts and a representative crop; the user assigns a color
-from a fixed acrylic preset (or a custom hex). Persist as a reusable palette ("my kit").
-With K ≤ 24, this takes under a minute.
+from a fixed acrylic preset or a custom hex. The palette is saved for the scan and used
+when finalizing its template. With K ≤ 24, this takes under a minute.
 
 ### 7. Interactive coloring
 
-- Static outline/background layer plus a fill raster drawn with `Path2D` per region.
-- Hit-test by sampling the downscaled label PNG at the tapped point.
-- Render number labels only for unpainted, viewport-visible regions.
-- Features: tap-fill, "fill all with N", per-color progress, undo/redo, pinch-zoom,
-  debounced autosave.
+- Static outline/background layer plus colored polygons drawn on a native canvas overlay.
+- Hit-test by sampling the RGB-encoded label PNG at the clicked point.
+- Render number labels on sufficiently large regions.
+- Select a region to highlight every region with the same number.
+- Apply the number's palette color to the selected number group, fill the whole canvas,
+  or clear all fills.
+- Track overall and per-number progress; fills are saved through the API and restored when
+  the template is reopened.
 
 ## Data model
 
 ```
-users(id, email, ...)
-projects(id, user_id, title, created_at)
-scans(id, project_id, source_key, status, quad, rectified_key,
-      width, height, quality, error, created_at)
-tokens(id, scan_id, bbox, crop_key, cluster_id, ocr_text, ocr_conf)
-clusters(id, scan_id, label, size, medoid_key, purity)
-regions(id, scan_id, number, confidence, polygon, area_px,
-        centroid, raster_id, needs_review)
-palettes(id, user_id, name, entries JSONB)       -- number → {hex, name}
-templates(id, scan_id, palette_id, label_raster_key,
-          outline_key, width, height, number_to_color JSONB)
+projects(id, title, created_at)
+scans(id, project_id, source_key, source_name, status, quad_json,
+      requested_quad_json, rectified_key, label_key, outline_key,
+      width, height, quality_json, error, created_at, updated_at)
+tokens(id, scan_id, token_no, bbox_json, crop_key, raster_id,
+       suggestion, confidence, label_source, label, label_manual)
+regions(id, scan_id, raster_id, number, polygon_json, centroid_json,
+        bbox_json, area_px, needs_review, manual)
+palettes(id, scan_id, name, entries_json, created_at)  -- number → {hex, name}
+templates(id, scan_id, palette_id, label_key, outline_key, export_key,
+          width, height, number_to_color_json, created_at)
 fills(id, template_id, region_id, color_hex, updated_at)
 corrections(id, region_id, old_number, new_number, created_at)
-jobs(id, kind, ref_id, status, attempts, run_at, error)
+jobs(id, kind, ref_id, status, attempts, run_at, error,
+     created_at, updated_at)
 ```
+
+Clusters are derived from current token labels; there is no separate `clusters` table.
 
 ## API
 
 ```
+GET    /v1/palettes                     fixed acrylic presets
 POST   /v1/projects
+GET    /v1/projects
+GET    /v1/projects/{id}                project and its scans
 POST   /v1/projects/{id}/scans          multipart → 202
-GET    /v1/scans/{id}                   status, quality, progress
+GET    /v1/scans/{id}                   status, quality, counts
+GET    /v1/scans/{id}/{rectified,label,outline}.png
 GET    /v1/scans/{id}/clusters          crops, counts, suggested labels
 PATCH  /v1/scans/{id}/clusters/{cid}    { label }
+GET    /v1/scans/{id}/tokens
+PATCH  /v1/scans/{id}/tokens/{tid}      { label }
 GET    /v1/scans/{id}/regions           polygons + numbers + flags
 PATCH  /v1/scans/{id}/regions/{rid}     { number }
-POST   /v1/scans/{id}/palette           { paletteId | entries }
+GET    /v1/scans/{id}/region-at?x=&y=   hit-test
+GET/POST /v1/scans/{id}/palette         { paletteId | entries }
 POST   /v1/scans/{id}/finalize          → template
-GET    /v1/templates/{id}               regions, palette, raster URLs
-GET    /v1/templates/{id}/label.png     RGB-encoded region IDs
+GET    /v1/scans/{id}/template
+GET    /v1/templates/{id}               regions, palette, fills, progress, URLs
+GET    /v1/templates/{id}/fills
 PUT    /v1/templates/{id}/fills         batch upsert deltas
-GET    /v1/templates/{id}/export.png
+DELETE /v1/templates/{id}/fills         clear all fills
+GET    /v1/templates/{id}/{label,outline,export}.png
 ```
 
 ## Performance targets
@@ -202,9 +220,8 @@ GET    /v1/templates/{id}/export.png
 | Rectify + segment | < 2 s |
 | Cluster + OCR | < 6 s |
 | Scan end-to-end (p95) | < 10 s on CPU |
-| Coloring pan/zoom | 60 fps up to ~5k regions |
 | Region fill | < 50 ms |
-| Cluster purity (golden set) | > 95% |
+| Cluster purity (planned golden set) | > 95% |
 
 ## Deployment
 
@@ -212,8 +229,8 @@ GET    /v1/templates/{id}/export.png
 - Uploads go through the API (multipart, ~25 MB cap); store on a mounted volume.
 - Backups: `pg_dump` + volume snapshot.
 - Auth: single-user password gate for MVP; Auth.js OAuth if multi-user is added.
-- Sentry for errors; structured JSON logs.
-- Golden set of 30 labeled canvas photos for regression testing.
+- Optional Sentry for errors; structured JSON logs.
+- Planned: golden set of 30 labeled canvas photos for regression testing.
 
 ## Roadmap
 
@@ -222,7 +239,7 @@ GET    /v1/templates/{id}/export.png
 | **M0 spike (done)** | Rectification + segmentation + token clustering on 10 synthetic canvases; 10/10 quads, 88/88 regions, 100% cluster purity on labelled tokens. PaddleOCR 3.7 is now the default backend on the pinned Python 3.12 runtime; RapidOCR is retained as an optional A/B backend. |
 | **M1 slice (done)** | Python vertical slice: multipart upload, Postgres-backed async worker, cluster/token/region review, palette mapping, template creation. The Next.js web app (`apps/web`) is the primary UI; see `services/api/README.md`. |
 | **M1 production (done)** | Next.js web app + FastAPI/SQLAlchemy + Postgres/Alembic + Docker Compose; advisory capture gate, single-password auth, optional HTTPS cookie (`PBS_AUTH_COOKIE_SECURE`) |
-| **M2 (weeks 2–3, done)** | Coloring canvas: select-by-number, apply color, clear, progress, autosave |
+| **M2 (weeks 2–3, done)** | Coloring canvas: select-by-number, apply color, fill canvas, clear, progress, persisted fills |
 | **M3 (week 3–4)** | Golden-set tuning, capture guidance, UI polish, error handling |
 | **Post-MVP** | Legend auto-scan, partially painted canvases, multi-photo stitching, export/share |
 
@@ -230,21 +247,21 @@ GET    /v1/templates/{id}/export.png
 
 | Risk | Mitigation |
 |---|---|
-| Cluster impurity (6/9, 3/8) | Purity warnings + token-level correction fallback |
-| Broken outlines | Adaptive threshold, gap closing, watershed, manual split/merge |
+| Cluster impurity (6/9, 3/8) | Confidence/review flags + token-level correction fallback |
+| Broken outlines | Adaptive threshold, gap closing, watershed; affected regions flagged for review |
 | Tiny digits at A3 | Capture gate warns on low-resolution images; token crops are upscaled before OCR |
 | Glare / wrinkles | Illumination normalization; optional TPS dewarp later |
-| Raster memory | Downscaled RGB label PNG for hit-testing; full-res only for segmentation |
+| Raster memory | RGB-encoded label PNG for O(1) hit-testing; fills/numbers drawn as canvas overlays |
 | Kit licensing | Personal-digitization terms; do not redistribute scanned kits |
 
-## Planned repository layout
+## Repository layout
 
 ```
-apps/web/          Next.js web app
-services/api/      FastAPI
-services/worker/   CV + OCR worker
-packages/shared/   Generated API types
-infra/             Compose, Caddy, migrations
+apps/web/              Next.js web app
+services/api/          FastAPI + Alembic migrations
+services/worker/       CV + OCR worker
+packages/shared/       Shared API DTOs
+infra/                 Compose + Caddy
 ```
 
 ## Development
@@ -264,7 +281,6 @@ Run the worker separately with `PBS_WORKER=0 pbs-api` + `pbs-worker`.
 ```bash
 # terminal 2: Next.js web (primary UI)
 cd apps/web
-export PATH="/usr/lib/Qwen Code Desktop/runtime/qwen-code/node/bin:$PATH"
 NEXT_PUBLIC_API_BASE=http://127.0.0.1:8000 npm install
 NEXT_PUBLIC_API_BASE=http://127.0.0.1:8000 npm run dev
 ```
