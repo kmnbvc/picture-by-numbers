@@ -330,7 +330,7 @@ export default function Home() {
       const s = await client.getScan(scanId);
       setScan(s);
       if (s.status === "queued" || s.status === "running") {
-        pollRef.current = setTimeout(() => refreshScan(scanId), 1000);
+        pollRef.current = setTimeout(() => refreshScan(scanId), 3000);
       } else if (s.status === "ready") {
         await loadReviewData(scanId);
         try { setTemplate(await client.getTemplate(scanId)); } catch (err) {
