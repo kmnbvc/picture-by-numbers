@@ -2,10 +2,10 @@
 
 Digitize a printed paint-by-numbers canvas into an interactive web coloring page.
 
-> **Status:** M0 spike and the M1 scan slice are implemented. See
+> **Status:** M0 spike, the M1 scan slice, and the M1 production port are implemented. See
 > `services/worker/README.md` for the CV spike, `services/api/README.md` for the
-> runnable upload → review → palette → template flow, and `artifacts/m0_report.md`
-> for the latest M0 metrics.
+> runnable upload → review → palette → template flow, `docs/migrations-and-startup.md`
+> for the Compose/deployment runbook, and `artifacts/m0_report.md` for the latest M0 metrics.
 
 ## Overview
 
@@ -221,7 +221,7 @@ GET    /v1/templates/{id}/export.png
 |---|---|
 | **M0 spike (done)** | Rectification + segmentation + token clustering on 10 synthetic canvases; 10/10 quads, 88/88 regions, 100% cluster purity on labelled tokens. PaddleOCR 3.7 is now the default backend on the pinned Python 3.12 runtime; RapidOCR is retained as an optional A/B backend. |
 | **M1 slice (done)** | Python vertical slice: multipart upload, Postgres-backed async worker, cluster/token/region review, palette mapping, template creation. The Next.js web app (`apps/web`) is the primary UI; see `services/api/README.md`. |
-| **M1 production (next)** | Port the slice to Next.js web app + FastAPI/SQLAlchemy + Postgres/Alembic + Docker Compose; capture gate and auth |
+| **M1 production (done)** | Next.js web app + FastAPI/SQLAlchemy + Postgres/Alembic + Docker Compose; advisory capture gate, single-password auth, optional HTTPS cookie (`PBS_AUTH_COOKIE_SECURE`) |
 | **M2 (weeks 2–3)** | Coloring canvas: raster fills, hit-testing, fill-all, progress, autosave |
 | **M3 (week 3–4)** | Golden-set tuning, capture guidance, UI polish, error handling |
 | **Post-MVP** | Legend auto-scan, partially painted canvases, multi-photo stitching, export/share |
@@ -281,7 +281,9 @@ docker compose up --build
 ```
 
 This starts Caddy + Next.js web + FastAPI + worker + Postgres. The API uses
-Postgres via `PBS_DATABASE_URL` (required).
+Postgres via `PBS_DATABASE_URL` (required). Set `PBS_AUTH_PASSWORD` to enable the
+single-password gate; for HTTPS deployments also set `PBS_AUTH_COOKIE_SECURE=1` so
+the auth cookie is marked `Secure` (see `infra/.env.example`).
 
 Operational details (migrations, startup order, health/readiness checks, local/Compose runbook): see
 [`docs/migrations-and-startup.md`](docs/migrations-and-startup.md).
