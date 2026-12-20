@@ -116,11 +116,15 @@ Use `/readyz` for startup/readiness gating.
 - requires an existing `.venv` (Python 3.12)
 - installs/updates Python and web deps
 - ensures local Postgres is running (Docker Compose, `infra/docker-compose.yml`)
+- stops the Postgres container it started when the script exits (the `postgres_data` volume is kept), or adopts and cleans one left by an interrupted earlier run
 - exports `PBS_DATABASE_URL` / `PBS_DATA_DIR` / API proxy vars
 - starts API with `uvicorn --reload`
 - waits for `GET /readyz` before starting the Next.js dev server
 
 Logs: `var/api.log`, `var/web.log`.
+
+Set `PBS_KEEP_POSTGRES_ON_EXIT=1` if you want the auto-started Postgres to keep running after `run-local.sh` exits (e.g. to query it between runs). 
+Only containers for the dedicated Compose project (`pbs-local` by default) that this script started or adopted from an interrupted earlier run are removed; a Postgres you started yourself is never stopped.
 
 ### Manual (two terminals)
 

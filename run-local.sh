@@ -6,6 +6,7 @@ set -euo pipefail
 #   ./run-local.sh
 #   PBS_OCR_BACKEND=none ./run-local.sh
 #   API_PORT=8001 WEB_PORT=3001 ./run-local.sh
+#   PBS_KEEP_POSTGRES_ON_EXIT=1 ./run-local.sh  # leave auto-started Postgres running
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT_DIR"
@@ -22,6 +23,71 @@ PYTHON_BIN="${PYTHON_BIN:-python3.12}"
 log() { printf '\n[run-local] %s\n' "$*"; }
 warn() { printf '\n[run-local][warn] %s\n' "$*" >&2; }
 err() { printf '\n[run-local][error] %s\n' "$*" >&2; }
+
+# Local Postgres lifecycle. Only the Compose project started (or adopted) by
+# this script is stopped on exit; a user-managed Postgres is never touched.
+KEEP_POSTGRES_ON_EXIT="${PBS_KEEP_POSTGRES_ON_EXIT:-0}"
+COMPOSE_CMD=()
+POSTGRES_COMPOSE_ARGS=()
+POSTGRES_PROJECT=""
+POSTGRES_OWNED=0
+POSTGRES_MARKER="$ROOT_DIR/var/.local-postgres-compose"
+
+detect_compose_cmd() {
+  [[ ${#COMPOSE_CMD[@]} -gt 0 ]] && return 0
+  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+    COMPOSE_CMD=(docker compose)
+  elif command -v docker-compose >/dev/null 2>&1; then
+    COMPOSE_CMD=(docker-compose)
+  else
+    return 1
+  fi
+}
+
+set_postgres_compose_args() {
+  POSTGRES_PROJECT="$1"
+  POSTGRES_COMPOSE_ARGS=(-p "$POSTGRES_PROJECT" -f "$ROOT_DIR/infra/docker-compose.yml")
+}
+
+stop_local_postgres() {
+  [[ "$POSTGRES_OWNED" == "1" ]] || return 0
+  if [[ "$KEEP_POSTGRES_ON_EXIT" == "1" ]]; then
+    log "Leaving local Postgres running (PBS_KEEP_POSTGRES_ON_EXIT=1)."
+    return 0
+  fi
+  [[ ${#POSTGRES_COMPOSE_ARGS[@]} -gt 0 ]] || return 0
+  detect_compose_cmd || return 0
+
+  # Target just the postgres container; no --volumes, so postgres_data is kept.
+  "${COMPOSE_CMD[@]}" "${POSTGRES_COMPOSE_ARGS[@]}" rm -sf postgres >/dev/null 2>&1 || true
+  rm -f "$POSTGRES_MARKER" >/dev/null 2>&1 || true
+  POSTGRES_OWNED=0
+  POSTGRES_PROJECT=""
+  POSTGRES_COMPOSE_ARGS=()
+}
+
+adopt_local_postgres() {
+  # A previous run may have been interrupted before its EXIT trap ran. Adopt
+  # that container so this run cleans it up instead of leaking it.
+  [[ -f "$POSTGRES_MARKER" ]] || return 0
+  local project cid
+  project="$(tr -d '\r\n' < "$POSTGRES_MARKER" 2>/dev/null || true)"
+  if [[ -z "$project" ]]; then
+    rm -f "$POSTGRES_MARKER" >/dev/null 2>&1 || true
+    return 0
+  fi
+  detect_compose_cmd || return 0
+  set_postgres_compose_args "$project"
+  cid="$("${COMPOSE_CMD[@]}" "${POSTGRES_COMPOSE_ARGS[@]}" ps -q postgres 2>/dev/null || true)"
+  if [[ -n "$cid" ]]; then
+    POSTGRES_OWNED=1
+    log "Found local Postgres from an earlier run (project $project); will stop it on exit."
+  else
+    rm -f "$POSTGRES_MARKER" >/dev/null 2>&1 || true
+    POSTGRES_PROJECT=""
+    POSTGRES_COMPOSE_ARGS=()
+  fi
+}
 
 need_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -62,6 +128,7 @@ cleanup() {
   if [[ -n "${WEB_PID:-}" ]] && kill -0 "$WEB_PID" >/dev/null 2>&1; then
     kill "$WEB_PID" >/dev/null 2>&1 || true
   fi
+  stop_local_postgres
   # Give children a moment, then force-kill leftovers.
   sleep 0.2
   if [[ -n "${API_PID:-}" ]] && kill -0 "$API_PID" >/dev/null 2>&1; then kill -9 "$API_PID" >/dev/null 2>&1 || true; fi
@@ -199,6 +266,7 @@ except Exception:
 
 ensure_local_postgres() {
   local info host port user db password
+  adopt_local_postgres
   info="$(db_url_info)"
   host="$(printf '%s\n' "$info" | sed -n '1p')"
   port="$(printf '%s\n' "$info" | sed -n '2p')"
@@ -229,12 +297,7 @@ ensure_local_postgres() {
   fi
 
   log "Ensuring local Postgres is running via Docker Compose..."
-  local compose_cmd=()
-  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-    compose_cmd=(docker compose)
-  elif command -v docker-compose >/dev/null 2>&1; then
-    compose_cmd=(docker-compose)
-  else
+  if ! detect_compose_cmd; then
     err "Docker Compose is required to auto-start local Postgres (install Docker or start Postgres manually)."
     exit 1
   fi
@@ -265,16 +328,26 @@ ensure_local_postgres() {
   # Use a dedicated compose project for local dev to avoid clashing with an
   # existing stack/volume that may have been initialized with different creds.
   local compose_project="${PBS_COMPOSE_PROJECT_NAME:-pbs-local}"
-  local compose_args=(-p "$compose_project" -f "$ROOT_DIR/infra/docker-compose.yml")
+  # If an earlier run left a different dedicated project running, retire it
+  # before starting the requested one so nothing is leaked.
+  if [[ "$POSTGRES_OWNED" == "1" && -n "$POSTGRES_PROJECT" && "$POSTGRES_PROJECT" != "$compose_project" ]]; then
+    stop_local_postgres
+  fi
+  set_postgres_compose_args "$compose_project"
   export POSTGRES_USER="$user"
   export POSTGRES_PASSWORD="$password"
   export POSTGRES_DB="$db"
 
-  "${compose_cmd[@]}" "${compose_args[@]}" up -d postgres
+  "${COMPOSE_CMD[@]}" "${POSTGRES_COMPOSE_ARGS[@]}" up -d postgres
+  # Claim ownership as soon as compose accepted the start, so the EXIT trap
+  # cleans up even if a later step (e.g. writing the marker) fails.
+  POSTGRES_OWNED=1
+  mkdir -p "$(dirname "$POSTGRES_MARKER")" >/dev/null 2>&1 || true
+  printf '%s\n' "$compose_project" > "$POSTGRES_MARKER" 2>/dev/null || true
 
   log "Waiting for Postgres container to become ready..."
   local cid=""
-  cid="$("${compose_cmd[@]}" "${compose_args[@]}" ps -q postgres 2>/dev/null || true)"
+  cid="$("${COMPOSE_CMD[@]}" "${POSTGRES_COMPOSE_ARGS[@]}" ps -q postgres 2>/dev/null || true)"
   for i in $(seq 1 60); do
     if [[ -n "$cid" ]] && command -v docker >/dev/null 2>&1; then
       if docker exec "$cid" pg_isready -U "$user" -d "$db" >/dev/null 2>&1; then
@@ -289,13 +362,13 @@ ensure_local_postgres() {
       return 0
     fi
     sleep 1
-    cid="$("${compose_cmd[@]}" "${compose_args[@]}" ps -q postgres 2>/dev/null || true)"
+    cid="$("${COMPOSE_CMD[@]}" "${POSTGRES_COMPOSE_ARGS[@]}" ps -q postgres 2>/dev/null || true)"
   done
 
   err "Postgres did not become ready for PBS_DATABASE_URL."
-  err "Check logs: ${compose_cmd[*]} ${compose_args[*]} logs postgres"
+  err "Check logs: ${COMPOSE_CMD[*]} ${POSTGRES_COMPOSE_ARGS[*]} logs postgres"
   err "If this uses an existing Docker volume initialized with different credentials, reset it:"
-  err "  ${compose_cmd[*]} ${compose_args[*]} down -v"
+  err "  ${COMPOSE_CMD[*]} ${POSTGRES_COMPOSE_ARGS[*]} down -v"
   err "Or run on a fresh port/project: PBS_DB_PORT=55432 PBS_COMPOSE_PROJECT_NAME=pbs-local-2 ./run-local.sh"
   exit 1
 }
