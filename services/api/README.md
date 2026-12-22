@@ -53,8 +53,8 @@ Environment variables:
 | `PBS_HOST` / `PBS_PORT` | `127.0.0.1` / `8000` | `pbs-api` bind address |
 | `PBS_LOG_LEVEL` | `INFO` | Log level for API/worker |
 | `PBS_LOG_FORMAT` | `json` | `json` (structured) or `plain` |
-| `PBS_SENTRY_DSN` | *(empty)* | Optional Sentry DSN (enables error reporting when SDK installed) |
-| `PBS_SENTRY_ENVIRONMENT` | *(empty)* | Sentry environment tag |
+| `PBS_SENTRY_DSN` | *(empty)* | Optional Sentry DSN (enables error/trace/log reporting with the installed SDK) |
+| `PBS_SENTRY_ENVIRONMENT` | *(empty)* | Sentry environment tag (`local`/`dev` uses 100% traces; other values use 10%) |
 | `PBS_SENTRY_RELEASE` | *(empty)* | Sentry release tag |
 
 All file state lives under `PBS_DATA_DIR`:
@@ -67,7 +67,7 @@ var/storage/templates/<id>/label.png, outline.png, export.png
 ## Observability
 
 - **Structured logs**: API and worker emit JSON logs by default (`PBS_LOG_FORMAT=json`) with request/job fields (`request_id`, `scan_id`, `job_id`, status, duration).
-- **Sentry (optional)**: set `PBS_SENTRY_DSN` to enable exception reporting. The SDK is optional; if it's not installed, startup logs a warning and continues.
+- **Sentry (optional)**: set `PBS_SENTRY_DSN` to enable errors, request/job traces, and structured logs in Sentry. PII and request bodies are excluded via `data_collection`.
 - **Metrics**: `GET /metrics` exposes Prometheus-style counters/gauges (HTTP request totals/latency, upload bytes/rejections, scan job outcomes, and DB-derived scan/job/template gauges).
 - **Request IDs**: API responses include `X-Request-ID` (or use the incoming `X-Request-ID` header) to correlate logs.
 

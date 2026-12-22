@@ -96,6 +96,7 @@ def init_sentry(*, dsn: str, environment: str = "", release: str = "", service: 
         return False
     try:
         import sentry_sdk
+        from sentry_sdk.integrations.logging import LoggingIntegration
     except Exception:
         logging.getLogger("pbs.observability").warning(
             "sentry_dsn_configured_but_sdk_missing",
@@ -103,13 +104,42 @@ def init_sentry(*, dsn: str, environment: str = "", release: str = "", service: 
         )
         return False
 
+    # Sample every trace in local/dev environments; start low in production.
+    env_name = (environment or "").strip().lower()
+    traces_sample_rate = 1.0 if env_name in {"local", "dev", "development", "test"} else 0.1
+
     sentry_sdk.init(
         dsn=dsn,
         environment=environment or None,
         release=release or None,
-        send_default_pii=False,
-        traces_sample_rate=0.0,
-        enable_tracing=False,
+        # SDK 3.x equivalent of send_default_pii=False: keep user info, bodies,
+        # query parameters, cookies and local variables out of events.
+        data_collection={
+            "user_info": False,
+            "http_bodies": [],
+            "graphql": {"document": False, "variables": False},
+            "gen_ai": {"inputs": False, "outputs": False},
+            "mcp": {"inputs": False, "outputs": False},
+            "database_query_data": False,
+            "queues": False,
+            "stack_frame_variables": {"mode": "denylist"},
+            "http_headers": {
+                "request": {
+                    "mode": "denylist",
+                    "terms": ["forwarded", "-ip", "remote-", "via", "-user"],
+                },
+            },
+            "cookies": {
+                "mode": "denylist",
+                "terms": ["forwarded", "-ip", "remote-", "via", "-user"],
+            },
+            "url_query_params": {
+                "mode": "denylist",
+                "terms": ["forwarded", "-ip", "remote-", "via", "-user"],
+            },
+        },
+        traces_sample_rate=traces_sample_rate,
+        integrations=[LoggingIntegration()],
         default_integrations=True,
     )
     sentry_sdk.set_tag("service", service)
