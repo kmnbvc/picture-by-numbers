@@ -68,7 +68,7 @@ var/storage/templates/<id>/label.png, outline.png, export.png
 
 - **Structured logs**: API and worker emit JSON logs by default (`PBS_LOG_FORMAT=json`) with request/job fields (`request_id`, `scan_id`, `job_id`, status, duration).
 - **Sentry (optional)**: set `PBS_SENTRY_DSN` to enable errors, request/job traces, and structured logs in Sentry. PII and request bodies are excluded via `data_collection`.
-- **Metrics**: `GET /metrics` exposes Prometheus-style counters/gauges (HTTP request totals/latency, upload bytes/rejections, scan job outcomes, and DB-derived scan/job/template gauges).
+- **Metrics**: `GET /metrics` exposes Prometheus-style counters/gauges (HTTP request totals/latency, upload bytes/rejections, scan job outcomes, and DB-derived scan/job/template gauges). Optional Prometheus + Grafana overlay: see `docs/monitoring.md`.
 - **Request IDs**: API responses include `X-Request-ID` (or use the incoming `X-Request-ID` header) to correlate logs.
 
 ## API

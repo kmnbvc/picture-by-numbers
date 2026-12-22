@@ -16,7 +16,7 @@
         reverse_proxy api:8000
     }
     handle /metrics {
-        reverse_proxy api:8000
+        respond 403
     }
     handle /docs* {
         reverse_proxy api:8000

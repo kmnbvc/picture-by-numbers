@@ -146,10 +146,9 @@ export PBS_DATABASE_URL=postgresql+psycopg://pbs:pbs@127.0.0.1:5432/pbs
 
 Caddy routes:
 
-- `/v1/*`, `/healthz`, `/docs*`, `/openapi.json` -> `api:8000`
+- `/v1/*`, `/healthz`, `/readyz`, `/docs*`, `/openapi.json` -> `api:8000`
+- `/metrics` -> `403` (scraped internally by Prometheus at `api:8000`; see [monitoring.md](monitoring.md))
 - everything else -> `web:3000`
-
-(`/readyz` and `/metrics` are also proxied by Caddy for convenience; restrict `/metrics` at the proxy if exposing publicly.)
 
 Useful commands:
 

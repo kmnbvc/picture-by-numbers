@@ -1,0 +1,12 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: pbs-api
+    metrics_path: /metrics
+    static_configs:
+      # Internal Compose network (api exposes 8000); avoids public /metrics exposure.
+      - targets: ["api:8000"]
+        labels:
+          service: pbs-api
