@@ -10,7 +10,7 @@ Digitize a printed paint-by-numbers canvas into an interactive web coloring page
 
 ## Overview
 
-The app takes a photo of a blank printed paint-by-numbers canvas (A4/A3, 1–24 colors),
+The app takes a photo of a blank printed paint-by-numbers canvas (A4/A3, 1–99 colors),
 recognizes the number printed in every region, lets the user map each number to a fixed
 acrylic paint color, and turns the result into an interactive canvas where the user selects
 a number and applies its color to all matching regions.
@@ -20,7 +20,7 @@ a number and applies its color to all matching regions.
 1. **Capture** — phone camera with live blur/glare/coverage checks and a manual 4-corner fallback.
 2. **Rectify & segment** — perspective-correct the canvas, separate outlines from digits,
    extract region polygons and a region-ID raster.
-3. **Recognize** — cluster digit crops by shape; the user confirms up to 24 clusters
+3. **Recognize** — cluster digit crops by shape; the user confirms up to 99 clusters
    instead of hundreds of regions.
 4. **Map palette** — assign a color from a fixed acrylic preset to each number.
 5. **Color** — select a region/number, apply its color to that number, fill or clear the
@@ -42,7 +42,7 @@ a number and applies its color to all matching regions.
 | Core flow | Scan / recognize only |
 | Output | Interactive coloring web app |
 | Palette | Fixed purchasable acrylic preset, manually mapped after scan |
-| Canvas | A4/A3, 1–24 colors, blank printed canvas |
+| Canvas | A4/A3, 1–99 colors, blank printed canvas |
 | Platform | Next.js web app, self-hosted, low volume |
 
 ## Architecture
@@ -51,7 +51,7 @@ a number and applies its color to all matching regions.
 ┌─────────────────────────────────────┐
 │ Next.js web app                     │
 │ camera + quality gate + 4-corner    │
-│ cluster review (≤24 labels)         │
+│ cluster review (≤99 labels)         │
 │ palette mapping                     │
 │ coloring canvas (native canvas +    │
 │ RGB-encoded label raster)           │
@@ -82,7 +82,7 @@ a number and applies its color to all matching regions.
 - **Async worker:** segmentation + OCR takes 5–15 s on CPU — too long for an HTTP request.
 - **Postgres job queue:** `SELECT … FOR UPDATE SKIP LOCKED` gives a reliable single worker
   with retries and no Redis.
-- **Cluster-first recognition:** the user reviews ≤24 shape clusters rather than hundreds
+- **Cluster-first recognition:** the user reviews ≤99 shape clusters rather than hundreds
   of individual regions.
 - **RGB-encoded region-ID PNG:** O(1) tap hit-testing in the browser via `getImageData`.
 - **Local disk for MVP:** fewer moving parts; swap in S3/R2 when scaling.
@@ -136,7 +136,7 @@ A kit uses one font, so individual OCR is unnecessary:
 1. Group digit components into number tokens by proximity.
 2. Normalize each crop (32×32, deskewed, contrast-normalized) and cluster by shape.
 3. OCR each cluster's medoid with PaddleOCR (digit whitelist) to suggest a label.
-4. The user confirms ≤ 24 clusters; each confirmation labels every occurrence at once.
+4. The user confirms ≤ 99 clusters; each confirmation labels every occurrence at once.
 5. Flag low-purity clusters (e.g., merged 6/9, 3/8) for token-level review.
 
 Expected auto-purity on clean scans: > 95%, reaching effectively 100% after a short
@@ -151,7 +151,7 @@ low-confidence cluster are marked `needs_review`.
 
 Show distinct numbers with counts and a representative crop; the user assigns a color
 from a fixed acrylic preset or a custom hex. The palette is saved for the scan and used
-when finalizing its template. With K ≤ 24, this takes under a minute.
+when finalizing its template. With K ≤ 99, this takes under a minute.
 
 ### 7. Interactive coloring
 

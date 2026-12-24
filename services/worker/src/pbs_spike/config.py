@@ -10,12 +10,12 @@ CANONICAL_A3_W = 1600
 CANONICAL_A3_H = 2262
 A3_MIN_QUAD_WIDTH = 2600
 
-# Maximum number of distinct numbers a kit can use (README: 1-24 colors).
-MAX_NUMBERS = 24
+# Maximum number of distinct numbers a kit can use (1-2 digit labels, 1..99).
+MAX_NUMBERS = 99
 
 # Spike dataset defaults.
 DEFAULT_COUNT = 10
-DEFAULT_K = 24
+DEFAULT_COLORS = 24
 DEFAULT_GRID = (8, 11)
 DEFAULT_SEED = 42
 

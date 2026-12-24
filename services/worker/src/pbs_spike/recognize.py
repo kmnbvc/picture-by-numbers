@@ -100,7 +100,7 @@ def assign_tokens_to_regions(
 def recognize(
     rectified: np.ndarray,
     segmentation: dict,
-    k: int,
+    num_colors: int,
     ocr: DigitOCR,
 ) -> dict:
     gray = rectified if rectified.ndim == 2 else cv2.cvtColor(rectified, cv2.COLOR_BGR2GRAY)
@@ -117,7 +117,7 @@ def recognize(
         for token, feature in zip(tokens, features):
             token.feature = feature
 
-        n_clusters = min(k, len(tokens))
+        n_clusters = min(num_colors, len(tokens))
         clusters = AgglomerativeClustering(
             n_clusters=n_clusters, metric="euclidean", linkage="average"
         ).fit_predict(features)

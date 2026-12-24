@@ -1,3 +1,6 @@
+/** Keep in sync with pbs_spike.config.MAX_NUMBERS (1-2 digit labels). */
+export const MAX_NUMBERS = 99;
+
 export type {
   ScanStatus,
   Project,

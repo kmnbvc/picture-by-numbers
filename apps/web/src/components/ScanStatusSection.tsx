@@ -1,5 +1,6 @@
 import type { RefObject } from "react";
 import { API } from "../lib/api";
+import { MAX_NUMBERS } from "../lib/types";
 import type { Region, Scan } from "../lib/types";
 
 type Props = {
@@ -44,7 +45,7 @@ export function ScanStatusSection({ scan, outline, setOutline, imgRef, canvasRef
             <div><span className="hint">Number</span> <b>{selected.number ?? "—"}</b></div>
             <div><span className="hint">State</span> {selected.manual ? <span className="badge manual">manual correction</span> : <span className="badge auto">auto from tokens</span>}</div>
             <div><span className="hint">Same number highlighted</span> <b>{selectedNumber == null ? "—" : regions.filter(r => r.number === selectedNumber).length}</b></div>
-            <div className="row"><label>Number<input key={selected.id} id="region-number" type="number" min={1} max={24} defaultValue={selected.number ?? ""} /></label><button className="primary" onClick={saveRegionNumber}>Save</button></div>
+            <div className="row"><label>Number<input key={selected.id} id="region-number" type="number" min={1} max={MAX_NUMBERS} defaultValue={selected.number ?? ""} /></label><button className="primary" onClick={saveRegionNumber}>Save</button></div>
           </div> : <p className="hint">No region selected.</p>}
         </aside>
       </div>}

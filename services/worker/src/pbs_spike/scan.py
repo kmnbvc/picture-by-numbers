@@ -64,7 +64,7 @@ def run_scan(
     out_dir: str | Path,
     ocr: DigitOCR,
     *,
-    k: int = MAX_NUMBERS,
+    num_colors: int = MAX_NUMBERS,
     size: tuple[int, int] | None = None,
     quad: Any | None = None,
 ) -> dict[str, Any]:
@@ -99,7 +99,7 @@ def run_scan(
     quality["quad_detected"] = True
     quality["quad_source"] = "manual" if requested_quad else "auto"
     segmentation = segment(rect["image"])
-    recognition = recognize(rect["image"], segmentation, k=k, ocr=ocr)
+    recognition = recognize(rect["image"], segmentation, num_colors=num_colors, ocr=ocr)
 
     cv2.imwrite(str(out_dir / "rectified.png"), rect["image"])
 

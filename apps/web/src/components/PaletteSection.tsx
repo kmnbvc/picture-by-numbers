@@ -18,7 +18,8 @@ export function PaletteSection({ numbers, presets, presetId, setPresetId, savePa
         <label>Preset<select value={presetId} onChange={e => setPresetId(e.target.value)}>{presets.map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
         <button onClick={() => {
           const p = presets.find((x: any) => x.id === presetId); if (!p) return;
-          for (const n of numbers) { const e = p.entries[String(n.number)] || p.entries[String(((n.number - 1) % 24) + 1)]; const c = document.getElementById(`color-${n.number}`) as HTMLInputElement; const nm = document.getElementById(`name-${n.number}`) as HTMLInputElement; if (c && e) c.value = e.hex; if (nm && e) nm.value = e.name || `Color ${n.number}`; }
+          const keys = Object.keys(p.entries || {});
+          for (const n of numbers) { const e = p.entries[String(n.number)] || (keys.length ? p.entries[keys[(n.number - 1) % keys.length]] : null); const c = document.getElementById(`color-${n.number}`) as HTMLInputElement; const nm = document.getElementById(`name-${n.number}`) as HTMLInputElement; if (c && e) c.value = e.hex; if (nm && e) nm.value = e.name || `Color ${n.number}`; }
         }}>Apply preset</button>
       </div>
       <div className="palette-rows">

@@ -28,6 +28,9 @@ python3.12 -m pip install -e '.[dev,ab]'
 # 1. generate 10 degraded synthetic canvases with ground truth
 pbs-spike synth --out data/synthetic --count 10 --seed 42
 
+# or pick exact region and color counts (--grid sets the seed layout instead of --regions)
+pbs-spike synth --out data/custom --count 2 --regions 40 --colors 30
+
 # 2. run the full pipeline and write artifacts/m0_report.md
 pbs-spike run --data data/synthetic --out artifacts --ocr auto
 

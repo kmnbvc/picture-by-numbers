@@ -7,6 +7,7 @@ noise, JPEG) so the spike measures the same failure modes as a phone photo.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -20,8 +21,9 @@ from shapely.ops import voronoi_diagram
 from .config import (
     CANONICAL_H,
     CANONICAL_W,
+    DEFAULT_COLORS,
     DEFAULT_GRID,
-    DEFAULT_K,
+    MIN_REGION_AREA,
 )
 
 
@@ -48,37 +50,103 @@ def _label_point_and_radius(poly: np.ndarray) -> tuple[np.ndarray, float]:
     return np.array([x0 + ix, y0 + iy], dtype=np.float32), float(dist[iy, ix])
 
 
+def _seed_points(
+    width: int,
+    height: int,
+    grid: tuple[int, int],
+    count: int | None,
+    rng: np.random.Generator,
+) -> list[tuple[float, float]]:
+    """Stratified jittered Voronoi seeds covering the canvas.
+
+    With ``count`` given, spread exactly that many seeds over an aspect-matched
+    grid; otherwise use every cell of ``grid`` (legacy mode).
+    """
+    nx, ny = grid
+    if count is not None:
+        nx = max(1, int(round(math.sqrt(count * width / height))))
+        ny = max(1, math.ceil(count / nx))
+        total = nx * ny
+        chosen = (
+            np.linspace(0, total - 1, count, dtype=int)
+            if count <= total
+            else np.arange(total)
+        )
+        cells = [(int(idx % nx), int(idx // nx)) for idx in chosen]
+    else:
+        cells = [(ix, iy) for iy in range(ny) for ix in range(nx)]
+
+    pts: list[tuple[float, float]] = []
+    for ix, iy in cells:
+        cx = (ix + 0.5) * width / nx
+        cy = (iy + 0.5) * height / ny
+        jx = rng.uniform(-0.32, 0.32) * width / nx
+        jy = rng.uniform(-0.32, 0.32) * height / ny
+        pts.append((float(cx + jx), float(cy + jy)))
+    return pts
+
+
 def generate_regions(
     width: int,
     height: int,
     grid: tuple[int, int] = DEFAULT_GRID,
-    k: int = DEFAULT_K,
+    num_colors: int | None = None,
     seed: int = 0,
+    num_regions: int | None = None,
 ) -> list[dict[str, Any]]:
-    rng = np.random.default_rng(seed)
-    nx, ny = grid
-    pts: list[tuple[float, float]] = []
-    for iy in range(ny):
-        for ix in range(nx):
-            cx = (ix + 0.5) * width / nx
-            cy = (iy + 0.5) * height / ny
-            jx = rng.uniform(-0.32, 0.32) * width / nx
-            jy = rng.uniform(-0.32, 0.32) * height / ny
-            pts.append((cx + jx, cy + jy))
+    """Generate regions with up to ``num_colors`` distinct color numbers.
+
+    ``num_regions`` requests an exact region count; when omitted, regions come
+    from ``grid`` (small cells dropped, as in the original spike). ``num_colors``
+    defaults to ``DEFAULT_COLORS`` (capped at the region count when
+    ``num_regions`` is set). Every color in ``1..num_colors`` is used at least
+    once, so ``num_colors`` may be any positive integer up to the number of
+    regions.
+    """
+    if num_colors is not None and num_colors < 1:
+        raise ValueError("num_colors must be >= 1")
+    if num_regions is not None and num_regions < 1:
+        raise ValueError("num_regions must be >= 1")
+    if grid[0] < 1 or grid[1] < 1:
+        raise ValueError("grid dimensions must be >= 1")
 
     canvas_box = box(0, 0, width, height)
-    diagram = voronoi_diagram(MultiPoint(pts), envelope=canvas_box)
-    polys: list[np.ndarray] = []
-    for cell in diagram.geoms:
-        # GEOS expands the requested envelope, so clip each cell ourselves.
-        clipped = cell.intersection(canvas_box)
-        if clipped.is_empty or clipped.geom_type != "Polygon":
-            continue
-        poly = np.asarray(clipped.exterior.coords[:-1], dtype=np.float32)
-        if len(poly) >= 3 and abs(float(Polygon(poly).area)) > 2500:
-            polys.append(poly)
+    for attempt in range(10):
+        rng = np.random.default_rng(seed + attempt * 7919)
+        pts = _seed_points(width, height, grid, num_regions, rng)
+        diagram = voronoi_diagram(MultiPoint(pts), envelope=canvas_box)
+        polys: list[np.ndarray] = []
+        for cell in diagram.geoms:
+            # GEOS expands the requested envelope, so clip each cell ourselves.
+            clipped = cell.intersection(canvas_box)
+            if clipped.is_empty or clipped.geom_type != "Polygon":
+                continue
+            poly = np.asarray(clipped.exterior.coords[:-1], dtype=np.float32)
+            if num_regions is None and abs(float(Polygon(poly).area)) <= MIN_REGION_AREA:
+                continue
+            if len(poly) >= 3 and abs(float(Polygon(poly).area)) > 0:
+                polys.append(poly)
+        if num_regions is None or len(polys) == num_regions:
+            break
+    else:
+        raise RuntimeError(
+            f"could not generate exactly {num_regions} regions in {width}x{height}"
+        )
 
-    numbers = np.tile(np.arange(1, k + 1), int(np.ceil(len(polys) / k)))[: len(polys)]
+    n = len(polys)
+    effective_colors = (
+        num_colors
+        if num_colors is not None
+        else min(DEFAULT_COLORS, n) if num_regions is not None else DEFAULT_COLORS
+    )
+    if effective_colors > n:
+        raise ValueError(
+            f"num_colors={effective_colors} exceeds the number of regions ({n}); "
+            "reduce num_colors or increase num_regions/grid"
+        )
+    numbers = np.tile(
+        np.arange(1, effective_colors + 1), math.ceil(n / effective_colors)
+    )[:n]
     rng.shuffle(numbers)
 
     regions: list[dict[str, Any]] = []
@@ -192,11 +260,14 @@ def generate_sample(
     width: int = CANONICAL_W,
     height: int = CANONICAL_H,
     grid: tuple[int, int] = DEFAULT_GRID,
-    k: int = DEFAULT_K,
+    num_colors: int | None = None,
     seed: int = 0,
+    num_regions: int | None = None,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     fonts = find_fonts()
-    regions = generate_regions(width, height, grid=grid, k=k, seed=seed)
+    regions = generate_regions(
+        width, height, grid=grid, num_colors=num_colors, seed=seed, num_regions=num_regions
+    )
     canvas, tokens = draw_canonical(regions, width, height, fonts, seed=seed)
     photo, H, dst = simulate_photo(canvas, seed=seed)
 
@@ -204,7 +275,7 @@ def generate_sample(
         "id": sample_id,
         "canonical": {"width": width, "height": height},
         "photo_size": [int(photo.shape[1]), int(photo.shape[0])],
-        "k": k,
+        "num_colors": len({int(region["number"]) for region in regions}),
         "source_quad": [[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]],
         "photo_quad": dst.tolist(),
         "regions": regions,
@@ -231,7 +302,8 @@ def write_dataset(
     width: int = CANONICAL_W,
     height: int = CANONICAL_H,
     grid: tuple[int, int] = DEFAULT_GRID,
-    k: int = DEFAULT_K,
+    num_colors: int | None = None,
+    num_regions: int | None = None,
 ) -> list[Path]:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -243,8 +315,9 @@ def write_dataset(
             width=width,
             height=height,
             grid=grid,
-            k=k,
+            num_colors=num_colors,
             seed=seed + i * 101,
+            num_regions=num_regions,
         )
         img_path = out / f"{sample_id}.jpg"
         gt_path = out / f"{sample_id}.json"

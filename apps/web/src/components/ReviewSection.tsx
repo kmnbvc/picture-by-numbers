@@ -1,4 +1,5 @@
 import { API } from "../lib/api";
+import { MAX_NUMBERS } from "../lib/types";
 import type { Cluster, Region, Token } from "../lib/types";
 
 type Props = {
@@ -76,7 +77,7 @@ export function ReviewSection({ clusters, tokens, regions, selected, expandedClu
             <div className="hint">{c.size} tokens{c.needs_review ? " · assign a number to clear review" : " · looks OK"}{band === "low" && !c.needs_review ? " · check this group" : ""}</div>
             <div className="cluster-actions">
               <label style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 600 }}>Number
-                <input type="number" min={1} max={24} defaultValue={c.needs_review ? "" : c.label} id={`cluster-${c.id}`} style={{ width: 84 }} placeholder="1-24" />
+                <input type="number" min={1} max={MAX_NUMBERS} defaultValue={c.needs_review ? "" : c.label} id={`cluster-${c.id}`} style={{ width: 84 }} placeholder={`1-${MAX_NUMBERS}`} />
               </label>
               <button className="primary" onClick={() => applyCluster(c.id, (document.getElementById(`cluster-${c.id}`) as HTMLInputElement).value)}>Apply to all</button>
               <button onClick={() => setExpandedClusters(prev => { const next = new Set(prev); if (next.has(c.id)) next.delete(c.id); else next.add(c.id); return next; })}>
@@ -93,7 +94,7 @@ export function ReviewSection({ clusters, tokens, regions, selected, expandedClu
                     <div>{sourceBadge(t)}</div>
                   </div>
                   <div className="row">
-                    <input type="number" min={1} max={24} defaultValue={t.label ?? t.suggestion ?? ""} id={`token-${t.id}`} style={{ width: 70 }} />
+                    <input type="number" min={1} max={MAX_NUMBERS} defaultValue={t.label ?? t.suggestion ?? ""} id={`token-${t.id}`} style={{ width: 70 }} />
                     <button onClick={() => applyToken(t.id, (document.getElementById(`token-${t.id}`) as HTMLInputElement).value)}>Save</button>
                   </div>
                 </div>
@@ -125,7 +126,7 @@ export function ReviewSection({ clusters, tokens, regions, selected, expandedClu
                 <div><ConfidenceBadge confidence={t.confidence || 0} /></div>
                 <div>{sourceBadge(t)}</div>
                 <div className="row">
-                  <input type="number" min={1} max={24} defaultValue={t.label ?? t.suggestion ?? ""} id={`tile-token-${t.id}`} style={{ width: 68 }} placeholder="#" />
+                  <input type="number" min={1} max={MAX_NUMBERS} defaultValue={t.label ?? t.suggestion ?? ""} id={`tile-token-${t.id}`} style={{ width: 68 }} placeholder="#" />
                   <button onClick={() => applyToken(t.id, (document.getElementById(`tile-token-${t.id}`) as HTMLInputElement).value)}>Save</button>
                 </div>
               </div>
@@ -144,7 +145,7 @@ export function ReviewSection({ clusters, tokens, regions, selected, expandedClu
               <b style={{ minWidth: 90 }}>Region {r.raster_id}</b>
               <span className="hint">{Math.round(r.area_px)} px²</span>
               <button onClick={() => showRegion(r)}>Show</button>
-              <input type="number" min={1} max={24} defaultValue={r.number ?? ""} id={`region-needs-${r.id}`} style={{ width: 76 }} placeholder="1-24" />
+              <input type="number" min={1} max={MAX_NUMBERS} defaultValue={r.number ?? ""} id={`region-needs-${r.id}`} style={{ width: 76 }} placeholder={`1-${MAX_NUMBERS}`} />
               <button className="primary" onClick={() => {
                 const v = Number((document.getElementById(`region-needs-${r.id}`) as HTMLInputElement).value);
                 if (!v) return showToast("Enter a number first", "error");

@@ -10,7 +10,7 @@ from pbs_api import service
 
 
 def _canvas_bytes() -> bytes:
-    photo, _ = generate_sample("api-test", width=900, height=1200, grid=(4, 5), k=12, seed=9)
+    photo, _ = generate_sample("api-test", width=900, height=1200, grid=(4, 5), num_colors=12, seed=9)
     ok, encoded = cv2.imencode(".jpg", photo)
     assert ok
     return encoded.tobytes()
@@ -193,6 +193,38 @@ def test_token_relabel_and_preset_palette(client: TestClient):
     assert corrections == 0
 
 
+def test_numbers_above_24_are_accepted(client: TestClient):
+    scan = ready_scan(client)
+    scan_id = scan["id"]
+
+    assert client.patch(
+        f"/v1/scans/{scan_id}/clusters/0", json={"label": 30}
+    ).status_code == 200
+    clusters = client.get(f"/v1/scans/{scan_id}/clusters").json()["clusters"]
+    token_id = next(c for c in clusters if c["label"] == 30)["tokens"][0]["id"]
+    assert client.patch(
+        f"/v1/scans/{scan_id}/tokens/{token_id}", json={"label": 42}
+    ).status_code == 200
+    regions = client.get(f"/v1/scans/{scan_id}/regions").json()["regions"]
+    assert client.patch(
+        f"/v1/scans/{scan_id}/regions/{regions[0]['id']}", json={"label": 99}
+    ).status_code == 200
+
+    palette = client.post(
+        f"/v1/scans/{scan_id}/palette",
+        json={"entries": {"30": "#123456", "42": "#ABCDEF", "99": "#00FF00"}},
+    )
+    assert palette.status_code == 200, palette.text
+    assert palette.json()["entries"]["99"]["hex"] == "#00FF00"
+
+    assert client.patch(
+        f"/v1/scans/{scan_id}/clusters/0", json={"label": 100}
+    ).status_code == 422
+    assert client.post(
+        f"/v1/scans/{scan_id}/palette", json={"entries": {"100": "#123456"}}
+    ).status_code == 409
+
+
 def test_invalid_upload_fails_the_job(client: TestClient):
     project = client.post("/v1/projects", json={"title": "Broken"}).json()
     response = client.post(
@@ -222,7 +254,7 @@ def test_validation_errors(client: TestClient):
     )
     assert bad_palette.status_code == 409
     bad_label = client.patch(
-        f"/v1/scans/{scan['id']}/clusters/0", json={"label": 99}
+        f"/v1/scans/{scan['id']}/clusters/0", json={"label": 100}
     )
     assert bad_label.status_code == 422
     with client.app.state.db.connect() as conn:

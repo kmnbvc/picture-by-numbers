@@ -7,7 +7,7 @@ from pbs_spike.synth import draw_canonical, find_fonts, generate_regions
 
 def test_segment_recovers_generated_regions():
     w, h = 900, 1200
-    regions = generate_regions(w, h, grid=(4, 5), k=12, seed=11)
+    regions = generate_regions(w, h, grid=(4, 5), num_colors=12, seed=11)
     canvas, _ = draw_canonical(regions, w, h, find_fonts(), seed=11)
 
     result = segment(canvas, min_region_area=1500)

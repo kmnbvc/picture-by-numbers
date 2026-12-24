@@ -9,6 +9,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from .config import DEFAULT_COLORS
 from .ocr import DigitOCR
 from .rectify import detect_canvas_quad, rectify
 from .recognize import recognize
@@ -45,5 +46,7 @@ def run_sample(
     rect["used_quad"] = chosen
 
     segmentation = segment(rect["image"])
-    recognition = recognize(rect["image"], segmentation, k=gt["k"], ocr=ocr)
+    # Accept legacy ground-truth files that used the "k" field.
+    num_colors = int(gt.get("num_colors", gt.get("k", DEFAULT_COLORS)))
+    recognition = recognize(rect["image"], segmentation, num_colors=num_colors, ocr=ocr)
     return {"gt": gt, "rectification": rect, "segmentation": segmentation, "recognition": recognition}

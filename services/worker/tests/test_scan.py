@@ -10,7 +10,7 @@ from pbs_spike.synth import generate_sample
 
 
 def test_run_scan_writes_serializable_artifacts(tmp_path: Path):
-    photo, _ = generate_sample("api-sample", width=900, height=1200, grid=(4, 5), k=12, seed=5)
+    photo, _ = generate_sample("api-sample", width=900, height=1200, grid=(4, 5), num_colors=12, seed=5)
     source = tmp_path / "source.jpg"
     cv2.imwrite(str(source), photo)
 

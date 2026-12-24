@@ -11,7 +11,6 @@ from .config import (
     CANONICAL_W,
     DEFAULT_COUNT,
     DEFAULT_GRID,
-    DEFAULT_K,
     DEFAULT_SEED,
 )
 from .evaluate import aggregate, evaluate_sample, write_report
@@ -29,7 +28,8 @@ def _synth(args: argparse.Namespace) -> None:
         width=args.width,
         height=args.height,
         grid=tuple(args.grid),
-        k=args.k,
+        num_colors=args.colors,
+        num_regions=args.regions,
     )
     print(f"wrote {len(paths)} synthetic canvases to {args.out}")
 
@@ -78,8 +78,25 @@ def main() -> None:
     synth.add_argument("--seed", type=int, default=DEFAULT_SEED)
     synth.add_argument("--width", type=int, default=CANONICAL_W)
     synth.add_argument("--height", type=int, default=CANONICAL_H)
-    synth.add_argument("--grid", type=int, nargs=2, default=DEFAULT_GRID)
-    synth.add_argument("-k", type=int, default=DEFAULT_K)
+    synth.add_argument(
+        "--grid",
+        type=int,
+        nargs=2,
+        default=DEFAULT_GRID,
+        help="Voronoi seed grid nx ny (ignored when --regions is set)",
+    )
+    synth.add_argument(
+        "--regions",
+        type=int,
+        default=None,
+        help="exact number of regions to generate (default: derived from --grid)",
+    )
+    synth.add_argument(
+        "--colors",
+        type=int,
+        default=None,
+        help="number of colors/numbers (default: 24, capped at region count; max 99)",
+    )
     synth.set_defaults(func=_synth)
 
     run = sub.add_parser("run", help="run rectify/segment/cluster and write a report")
