@@ -128,6 +128,12 @@ export interface Fill {
   updated_at: string;
 }
 
+/** null color_hex clears the fill for that region. */
+export interface FillDelta {
+  region_id: number;
+  color_hex: string | null;
+}
+
 export interface FillProgressNumber {
   number: number;
   color_hex?: string | null;

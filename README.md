@@ -159,8 +159,8 @@ when finalizing its template. With K ≤ 24, this takes under a minute.
 - Hit-test by sampling the RGB-encoded label PNG at the clicked point.
 - Render number labels on sufficiently large regions.
 - Select a region to highlight every region with the same number.
-- Apply the number's palette color to the selected number group, fill the whole canvas,
-  or clear all fills.
+- Toggle the selected number group between its palette color and clear, fill the whole
+  canvas, or clear all fills.
 - Track overall and per-number progress; fills are saved through the API and restored when
   the template is reopened.
 
@@ -208,7 +208,7 @@ POST   /v1/scans/{id}/finalize          → template
 GET    /v1/scans/{id}/template
 GET    /v1/templates/{id}               regions, palette, fills, progress, URLs
 GET    /v1/templates/{id}/fills
-PUT    /v1/templates/{id}/fills         batch upsert deltas
+PUT    /v1/templates/{id}/fills         batch deltas (null color clears a fill)
 DELETE /v1/templates/{id}/fills         clear all fills
 GET    /v1/templates/{id}/{label,outline,export}.png
 ```

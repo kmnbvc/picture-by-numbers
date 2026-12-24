@@ -2,6 +2,7 @@ import type {
   AuthStatus,
   Cluster,
   ClustersResponse,
+  FillDelta,
   FillsResponse,
   PalettePreset,
   PaletteRecord,
@@ -120,7 +121,7 @@ export const client = {
   getTemplate: (scanId: number) => request<Template>(`/v1/scans/${scanId}/template`),
   getTemplateById: (templateId: number) => request<Template>(`/v1/templates/${templateId}`),
   getFills: (templateId: number) => request<FillsResponse>(`/v1/templates/${templateId}/fills`),
-  putFills: (templateId: number, fills: { region_id: number; color_hex: string }[]) =>
+  putFills: (templateId: number, fills: FillDelta[]) =>
     request<FillsResponse>(`/v1/templates/${templateId}/fills`, {
       method: "PUT",
       ...jsonBody({ fills }),

@@ -94,7 +94,7 @@ var/storage/templates/<id>/label.png, outline.png, export.png
 | `POST` | `/v1/scans/{id}/finalize` | Create a template → `201` |
 | `GET` | `/v1/templates/{id}` | Template metadata, palette, fills, progress and artifact URLs |
 | `GET` | `/v1/templates/{id}/fills` | Current fills and progress |
-| `PUT` | `/v1/templates/{id}/fills` | Batch upsert (`{fills:[{region_id,color_hex}]}`) |
+| `PUT` | `/v1/templates/{id}/fills` | Batch deltas (`{fills:[{region_id,color_hex}]}`); `color_hex: null` clears a region's fill |
 | `DELETE` | `/v1/templates/{id}/fills` | Clear all fills for a template |
 | `GET` | `/v1/templates/{id}/{label,outline,export}.png` | Template artifacts |
 

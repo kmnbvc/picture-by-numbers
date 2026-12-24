@@ -545,7 +545,7 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
     @app.put("/v1/templates/{template_id}/fills", dependencies=auth)
     def put_template_fills(template_id: int, body: FillBatchRequest, request: Request) -> dict:
         with _db(request).connect() as conn:
-            tpl = service.upsert_fills(conn, template_id, [f.model_dump() for f in body.fills])
+            tpl = service.apply_fill_deltas(conn, template_id, [f.model_dump() for f in body.fills])
             return {"template_id": template_id, "fills": tpl["fills"], "progress": tpl["progress"]}
 
     @app.delete("/v1/templates/{template_id}/fills", dependencies=auth)

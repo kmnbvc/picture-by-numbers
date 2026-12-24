@@ -30,12 +30,14 @@ class PaletteRequest(BaseModel):
 
 class FillDelta(BaseModel):
     region_id: int = Field(ge=1)
-    color_hex: str = Field(min_length=7, max_length=7)
+    color_hex: str | None
 
     @model_validator(mode="after")
     def valid_hex(self) -> "FillDelta":
+        if self.color_hex is None:
+            return self
         if not re.match(r"^#[0-9a-fA-F]{6}$", self.color_hex):
-            raise ValueError("color_hex must be #RRGGBB")
+            raise ValueError("color_hex must be #RRGGBB or null")
         self.color_hex = self.color_hex.upper()
         return self
 

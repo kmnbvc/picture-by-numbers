@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { API, client, errorMessage } from "../lib/api";
-import type { TemplateRegion } from "../lib/types";
+import type { FillDelta, TemplateRegion } from "../lib/types";
 
 type Props = {
   template: any;
@@ -101,6 +101,10 @@ export function TemplateSection({ template, onTemplateChange }: Props) {
     selectedNumber == null
       ? null
       : (template.number_to_color?.[String(selectedNumber)] ?? null);
+
+  const selectedAllFilled =
+    selectedRegions.length > 0 &&
+    selectedRegions.every((region) => Boolean(fills[Number(region.id)]));
 
   const progress = useMemo<Progress>(() => {
     let filled = 0;
@@ -262,35 +266,47 @@ export function TemplateSection({ template, onTemplateChange }: Props) {
     );
   }
 
-  async function applyColor() {
-    if (selectedNumber == null || !selectedColor) {
+  async function toggleColor() {
+    if (selectedNumber == null || selectedRegions.length === 0) {
       setMessage("Select a numbered region first.");
       return;
     }
-    const deltas = selectedRegions.map((region) => ({
-      region_id: Number(region.id),
-      color_hex: selectedColor,
-    }));
-    if (!deltas.length) {
-      setMessage("No regions selected for this number.");
+    const clear = selectedRegions.every((region) => Boolean(fills[Number(region.id)]));
+    if (!clear && !selectedColor) {
+      setMessage(`No palette color for number ${selectedNumber}.`);
       return;
     }
+    const deltas: FillDelta[] = selectedRegions.map((region) => ({
+      region_id: Number(region.id),
+      color_hex: clear ? null : selectedColor,
+    }));
 
     setBusy(true);
-    setMessage(`Applying ${selectedColor} to ${deltas.length} region(s)...`);
+    setMessage(
+      clear
+        ? `Clearing ${deltas.length} region(s)...`
+        : `Applying ${selectedColor} to ${deltas.length} region(s)...`,
+    );
     setFills((previous) => {
       const next = { ...previous };
-      for (const delta of deltas) next[delta.region_id] = delta.color_hex;
+      for (const delta of deltas) {
+        if (delta.color_hex === null) delete next[delta.region_id];
+        else next[delta.region_id] = delta.color_hex;
+      }
       return next;
     });
     try {
       await client.putFills(template.id, deltas);
       const refreshed = await client.getTemplateById(template.id);
       onTemplateChange(refreshed);
-      setMessage(`Applied ${selectedColor} to ${deltas.length} region(s).`);
+      setMessage(
+        clear
+          ? `Cleared ${deltas.length} region(s).`
+          : `Applied ${selectedColor} to ${deltas.length} region(s).`,
+      );
     } catch (error) {
       setFills(serverFills);
-      setMessage(`Apply failed: ${errorMessage(error)}`);
+      setMessage(`${clear ? "Clear" : "Apply"} failed: ${errorMessage(error)}`);
     } finally {
       setBusy(false);
     }
@@ -365,7 +381,7 @@ export function TemplateSection({ template, onTemplateChange }: Props) {
       <h2><span className="step">5</span>Coloring canvas</h2>
       <p className="hint">
         Click a region to select its number. Every region with that number is highlighted;
-        press <b>Apply color</b> to fill them all with the palette color, or
+        press <b>Apply color</b> to toggle them between the palette color and clear, or
         <b> Fill canvas</b> to color every numbered region.
       </p>
 
@@ -417,10 +433,15 @@ export function TemplateSection({ template, onTemplateChange }: Props) {
           <div className="row" style={{ marginBottom: 12 }}>
             <button
               className="primary"
-              onClick={() => void applyColor()}
-              disabled={busy || selectedNumber == null || !selectedColor}
+              onClick={() => void toggleColor()}
+              disabled={
+                busy ||
+                selectedNumber == null ||
+                selectedRegions.length === 0 ||
+                (!selectedAllFilled && !selectedColor)
+              }
             >
-              Apply color
+              {selectedAllFilled ? "Clear color" : "Apply color"}
             </button>
             <button
               onClick={() => void fillEntireCanvas()}

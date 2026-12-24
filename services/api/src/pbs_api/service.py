@@ -569,7 +569,7 @@ def get_template(conn: Any, template_id: int) -> dict:
     return template
 
 
-def upsert_fills(
+def apply_fill_deltas(
     conn: Any, template_id: int, fills: list[dict[str, Any]]
 ) -> dict[str, Any]:
     template = get_template_row(conn, template_id)
@@ -578,11 +578,18 @@ def upsert_fills(
     now = utc_now()
     for item in fills:
         region_id = int(item["region_id"])
-        color_hex = str(item["color_hex"]).upper()
-        if not HEX_RE.match(color_hex):
-            raise StateError(f"invalid color for region {region_id}: {color_hex}")
         if region_id not in regions_by_id:
             raise NotFoundError(f"region {region_id} not found in template {template_id}")
+        color_hex = item["color_hex"]
+        if color_hex is None:
+            conn.execute(
+                "DELETE FROM fills WHERE template_id = ? AND region_id = ?",
+                (template_id, region_id),
+            )
+            continue
+        color_hex = str(color_hex).upper()
+        if not HEX_RE.match(color_hex):
+            raise StateError(f"invalid color for region {region_id}: {color_hex}")
         existing = conn.execute(
             "SELECT id FROM fills WHERE template_id = ? AND region_id = ?",
             (template_id, region_id),

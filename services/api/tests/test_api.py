@@ -365,3 +365,68 @@ def test_template_fills_apply_and_clear(client: TestClient):
     assert cleared.json()["fills"] == []
     assert cleared.json()["progress"]["filled_regions"] == 0
     assert client.get(f"/v1/templates/{template_id}").json()["fills"] == []
+
+
+def test_template_fills_toggle_selected_group(client: TestClient):
+    template = _finalized_template(client)
+    template_id = template["id"]
+    region_ids = [region["id"] for region in template["regions"]]
+    color = "#FF8800"
+    apply_deltas = [{"region_id": rid, "color_hex": color} for rid in region_ids]
+    clear_deltas = [{"region_id": rid, "color_hex": None} for rid in region_ids]
+
+    assert client.put(
+        f"/v1/templates/{template_id}/fills", json={"fills": apply_deltas}
+    ).status_code == 200
+
+    # Toggling a colored group clears only those regions.
+    toggled_off = client.put(
+        f"/v1/templates/{template_id}/fills", json={"fills": clear_deltas}
+    )
+    assert toggled_off.status_code == 200, toggled_off.text
+    assert toggled_off.json()["fills"] == []
+    assert toggled_off.json()["progress"]["filled_regions"] == 0
+    assert toggled_off.json()["progress"]["by_number"][0]["done"] is False
+
+    # Toggling an uncleared group (including partially filled) applies the palette color.
+    partial = client.put(
+        f"/v1/templates/{template_id}/fills",
+        json={"fills": [{"region_id": region_ids[0], "color_hex": color}]},
+    )
+    assert partial.status_code == 200
+    assert partial.json()["progress"]["filled_regions"] == 1
+
+    toggled_on = client.put(
+        f"/v1/templates/{template_id}/fills", json={"fills": apply_deltas}
+    )
+    assert toggled_on.status_code == 200
+    assert toggled_on.json()["progress"]["filled_regions"] == len(region_ids)
+    assert toggled_on.json()["progress"]["by_number"][0]["done"] is True
+
+    # A single batch can mix fills and clears.
+    mixed = client.put(
+        f"/v1/templates/{template_id}/fills",
+        json={
+            "fills": [
+                {"region_id": region_ids[0], "color_hex": None},
+                {"region_id": region_ids[1], "color_hex": "#112233"},
+            ]
+        },
+    )
+    assert mixed.status_code == 200, mixed.text
+    assert {f["region_id"]: f["color_hex"] for f in mixed.json()["fills"]} == {
+        region_ids[1]: "#112233",
+        **{rid: color for rid in region_ids[2:]},
+    }
+
+    # color_hex is required; null is only valid for clearing an existing region.
+    missing_color = client.put(
+        f"/v1/templates/{template_id}/fills",
+        json={"fills": [{"region_id": region_ids[0]}]},
+    )
+    assert missing_color.status_code == 422
+    unknown_region = client.put(
+        f"/v1/templates/{template_id}/fills",
+        json={"fills": [{"region_id": 99999, "color_hex": None}]},
+    )
+    assert unknown_region.status_code == 404

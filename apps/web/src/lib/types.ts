@@ -19,6 +19,7 @@ export type {
   Template,
   TemplateRegion,
   Fill,
+  FillDelta,
   FillProgress,
   FillProgressNumber,
   FillsResponse,
