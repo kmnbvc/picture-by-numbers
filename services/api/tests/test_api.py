@@ -107,21 +107,13 @@ def test_full_scan_to_template_flow(client: TestClient):
     assert by_id[first_region["id"]]["number"] == 2
     assert {r["number"] for r in regions} == {1, 2, 3}
 
-    blocked = client.post(f"/v1/scans/{scan['id']}/finalize")
-    assert blocked.status_code == 409 and "palette" in blocked.json()["detail"]
-
-    saved = client.post(
-        f"/v1/scans/{scan['id']}/palette",
-        json={"entries": {"1": "#FF8800", "2": "#00FF00", "3": "#0000FF"}},
-    )
-    assert saved.status_code == 200, saved.text
-
     finalized = client.post(f"/v1/scans/{scan['id']}/finalize")
     assert finalized.status_code == 201, finalized.text
     template = finalized.json()
-    assert template["number_to_color"] == {
-        "1": "#FF8800", "2": "#00FF00", "3": "#0000FF"
-    }
+    assert set(template["number_to_color"]) == {"1", "2", "3"}
+    assigned = list(template["number_to_color"].values())
+    assert len(set(assigned)) == 3
+    assert all(c == c.upper() and service.HEX_RE.match(c) for c in assigned)
     assert len(template["regions"]) == 20
     assert client.get(template["urls"]["label"]).status_code == 200
     assert client.get(template["urls"]["outline"]).status_code == 200
@@ -131,8 +123,9 @@ def test_full_scan_to_template_flow(client: TestClient):
     image = cv2.imdecode(np.frombuffer(export.content, np.uint8), cv2.IMREAD_COLOR)
     assert image is not None
     colors = {tuple(int(v) for v in pixel[::-1]) for pixel in np.unique(image.reshape(-1, 3), axis=0)}
-    assert (0, 255, 0) in colors
-    assert (0, 0, 255) in colors
+    for hex_color in assigned:
+        rgb = tuple(int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
+        assert rgb in colors
 
     label = cv2.imdecode(
         np.frombuffer(client.get(template["urls"]["label"]).content, np.uint8),
@@ -223,6 +216,46 @@ def test_numbers_above_24_are_accepted(client: TestClient):
     assert client.post(
         f"/v1/scans/{scan_id}/palette", json={"entries": {"100": "#123456"}}
     ).status_code == 409
+
+
+def test_finalize_assigns_random_colors_automatically(client: TestClient, monkeypatch):
+    scan = ready_scan(client)
+    scan_id = scan["id"]
+    assert client.patch(f"/v1/scans/{scan_id}/clusters/0", json={"label": 12}).status_code == 200
+    regions = client.get(f"/v1/scans/{scan_id}/regions").json()["regions"]
+    for region in regions:
+        if region["needs_review"]:
+            assert client.patch(
+                f"/v1/scans/{scan_id}/regions/{region['id']}", json={"label": 12}
+            ).status_code == 200
+    assert client.patch(
+        f"/v1/scans/{scan_id}/regions/{regions[0]['id']}", json={"label": 1}
+    ).status_code == 200
+
+    # A legacy saved palette must not override the generated colors.
+    assert client.post(
+        f"/v1/scans/{scan_id}/palette", json={"entries": {"1": "#FF0000", "12": "#00FF00"}}
+    ).status_code == 200
+
+    called_with: list[list[int]] = []
+    real_generator = service.generate_random_colors
+
+    def spy(numbers: list[int]) -> dict[str, str]:
+        called_with.append(numbers)
+        return real_generator(numbers)
+
+    monkeypatch.setattr(service, "generate_random_colors", spy)
+    finalized = client.post(f"/v1/scans/{scan_id}/finalize")
+    assert finalized.status_code == 201, finalized.text
+    assert called_with == [[1, 12]]
+    colors = finalized.json()["number_to_color"]
+    assert set(colors) == {"1", "12"}
+    assert len(set(colors.values())) == 2
+    assert colors["12"] != "#00FF00"
+
+    generated = real_generator(list(range(1, 100)))
+    assert len(set(generated.values())) == 99
+    assert all(v == v.upper() and service.HEX_RE.match(v) for v in generated.values())
 
 
 def test_invalid_upload_fails_the_job(client: TestClient):
@@ -328,10 +361,6 @@ def _finalized_template(client: TestClient) -> dict:
             assert client.patch(
                 f"/v1/scans/{scan['id']}/regions/{region['id']}", json={"label": 1}
             ).status_code == 200
-    assert client.post(
-        f"/v1/scans/{scan['id']}/palette",
-        json={"entries": {"1": "#FF8800"}},
-    ).status_code == 200
     finalized = client.post(f"/v1/scans/{scan['id']}/finalize")
     assert finalized.status_code == 201, finalized.text
     return finalized.json()
@@ -346,7 +375,7 @@ def test_template_fills_apply_and_clear(client: TestClient):
     assert template["progress"]["by_number"] == [
         {
             "number": 1,
-            "color_hex": "#FF8800",
+            "color_hex": template["number_to_color"]["1"],
             "total": 20,
             "filled": 0,
             "remaining": 20,
@@ -420,7 +449,7 @@ def test_template_fills_toggle_selected_group(client: TestClient):
     assert toggled_off.json()["progress"]["filled_regions"] == 0
     assert toggled_off.json()["progress"]["by_number"][0]["done"] is False
 
-    # Toggling an uncleared group (including partially filled) applies the palette color.
+    # Toggling an uncleared group (including partially filled) applies the fill color.
     partial = client.put(
         f"/v1/templates/{template_id}/fills",
         json={"fills": [{"region_id": region_ids[0], "color_hex": color}]},

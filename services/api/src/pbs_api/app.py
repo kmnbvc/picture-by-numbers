@@ -135,7 +135,7 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
     app = FastAPI(
         title="Picture by Numbers API",
         version="0.1.0",
-        description="Upload a canvas photo, review number clusters, map a palette, finalize a template.",
+        description="Upload a canvas photo, review number clusters, finalize a template with randomly assigned colors.",
         lifespan=lifespan,
     )
     app.state.settings = settings

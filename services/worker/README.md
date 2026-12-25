@@ -114,8 +114,8 @@ Key takeaways:
 
 The M1/M2 slice is implemented in `services/api/README.md`: `run_scan` (this
 package's API-friendly pipeline entry point) runs behind a FastAPI job queue,
-with cluster/token/region review, palette mapping, template creation and
-persistent coloring fills.
+with cluster/token/region review, random color assignment on finalize, template
+creation and persistent coloring fills.
 
 Remaining validation work:
 

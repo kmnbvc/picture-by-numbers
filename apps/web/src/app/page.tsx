@@ -1,16 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { CaptureSection } from "../components/CaptureSection";
-import { PaletteSection } from "../components/PaletteSection";
 import { ProjectList } from "../components/ProjectList";
-import { ReviewSection } from "../components/ReviewSection";
 import { ScanStatusSection } from "../components/ScanStatusSection";
-import { TemplateSection } from "../components/TemplateSection";
 import { API, client, errorMessage, isUnauthorized } from "../lib/api";
 import { analyzeImageData, cameraErrorMessage, clampPoint, defaultQuad, drawBitmapToCanvas, openCameraStream } from "../lib/image";
-import type { Cluster, Gate, Point, Preset, ProjectDetail, Region, Scan, ToastState, Token } from "../lib/types";
+import type { Gate, Point, ProjectDetail, Region, Scan, ToastState } from "../lib/types";
 
 export default function Home() {
   const [title, setTitle] = useState("My kit");
@@ -19,19 +16,13 @@ export default function Home() {
   const [loadingProjects, setLoadingProjects] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [scan, setScan] = useState<Scan | null>(null);
-  const [clusters, setClusters] = useState<Cluster[]>([]);
-  const [tokens, setTokens] = useState<Token[]>([]);
-  const [tokenFilter, setTokenFilter] = useState<"all" | "low" | "needs-review">("needs-review");
-  const [expandedClusters, setExpandedClusters] = useState<Set<number>>(new Set());
   const [regions, setRegions] = useState<Region[]>([]);
-  const [numbers, setNumbers] = useState<any[]>([]);
-  const [presets, setPresets] = useState<Preset[]>([]);
-  const [presetId, setPresetId] = useState("");
   const [selected, setSelected] = useState<Region | null>(null);
   const [selectedNumber, setSelectedNumber] = useState<number | null>(null);
   const [toast, setToast] = useState<ToastState>(null);
   const [outline, setOutline] = useState(false);
   const [template, setTemplate] = useState<any>(null);
+  const [canvasMode, setCanvasMode] = useState<"review" | "color">("review");
   const [gate, setGate] = useState<Gate | null>(null);
   const [liveGate, setLiveGate] = useState<Gate | null>(null);
   const [cameraOn, setCameraOn] = useState(false);
@@ -65,14 +56,11 @@ export default function Home() {
     setProjects([]);
     setSelectedProjectId(null);
     setScan(null);
-    setClusters([]);
-    setTokens([]);
     setRegions([]);
-    setNumbers([]);
     setSelected(null);
     setSelectedNumber(null);
     setTemplate(null);
-    setExpandedClusters(new Set());
+    setCanvasMode("review");
   }
 
   function handleApiError(err: unknown, fallback: string, opts?: { silent?: boolean; authMessage?: string }) {
@@ -86,8 +74,6 @@ export default function Home() {
     if (!opts?.silent) showToast(errorMessage(err, fallback), "error");
     return false;
   }
-  const selectedRegions = useMemo(() => selectedNumber == null ? (selected ? [selected] : []) : regions.filter(r => r.number === selectedNumber), [regions, selected, selectedNumber]);
-  void selectedRegions;
 
   async function checkAuthAndLoad() {
     setAuthChecked(false);
@@ -97,7 +83,7 @@ export default function Home() {
       setAuthenticated(status.authenticated);
       setAuthError(null);
       if (status.authenticated) {
-        await Promise.all([loadPalettes(), refreshProjects()]);
+        await refreshProjects();
       } else {
         clearWorkspaceState();
       }
@@ -106,16 +92,6 @@ export default function Home() {
       showToast(errorMessage(err, "Could not connect to API"), "error");
     } finally {
       setAuthChecked(true);
-    }
-  }
-
-  async function loadPalettes() {
-    try {
-      const p = await client.listPalettes();
-      setPresets(p);
-      setPresetId((cur) => cur || p[0]?.id || "");
-    } catch (err) {
-      handleApiError(err, "Failed to load palettes");
     }
   }
 
@@ -249,7 +225,7 @@ export default function Home() {
       setPassword("");
       setAuthenticated(true);
       setAuthError(null);
-      await Promise.all([loadPalettes(), refreshProjects()]);
+      await refreshProjects();
       showToast("Logged in.", "ok");
     } catch (err) {
       if (isUnauthorized(err)) setAuthError("Incorrect password.");
@@ -279,8 +255,9 @@ export default function Home() {
       if (projectId) setSelectedProjectId(projectId);
       setScan(s);
       setTemplate(null);
+      setCanvasMode("review");
       setSelected(null); setSelectedNumber(null);
-      setClusters([]); setTokens([]); setRegions([]); setNumbers([]);
+      setRegions([]);
       if (s.status === "ready") {
         await loadReviewData(scanId);
         try {
@@ -300,12 +277,8 @@ export default function Home() {
 
   async function loadReviewData(scanId: number) {
     try {
-      const [c, t, r] = await Promise.all([
-        client.getClusters(scanId),
-        client.getTokens(scanId),
-        client.getRegions(scanId),
-      ]);
-      setClusters(c.clusters || []); setTokens(t.tokens || []); setRegions(r.regions || []); setNumbers(r.numbers || []);
+      const r = await client.getRegions(scanId);
+      setRegions(r.regions || []);
       // load label raster for fast hit testing
       const scanNow = await client.getScan(scanId);
       setScan(scanNow);
@@ -352,14 +325,26 @@ export default function Home() {
     const w = s.width || img.naturalWidth; const h = s.height || img.naturalHeight;
     canvas.width = w; canvas.height = h;
     const ctx = canvas.getContext("2d")!; ctx.clearRect(0,0,w,h);
+    // Highlight regions that still need manual correction.
+    for (const r of regs) {
+      if (!r.needs_review) continue;
+      const isSel = r.raster_id === selectedRasterId;
+      drawPoly(ctx, r.polygon, isSel ? "rgba(255,140,64,0.30)" : "rgba(255,92,64,0.20)", isSel ? "rgba(220,90,0,0.95)" : "rgba(200,60,40,0.85)", Math.max(2,w/(isSel?500:900)));
+    }
     const same = selNumber == null ? [] : regs.filter((r:Region)=>r.number===selNumber);
     for (const r of same) drawPoly(ctx, r.polygon, "rgba(64,156,255,0.18)", "rgba(51,88,212,0.55)", Math.max(2,w/700));
     const sel = selectedRasterId == null ? null : regs.find((r:Region)=>r.raster_id===selectedRasterId);
     if (sel) drawPoly(ctx, sel.polygon, "rgba(255,214,0,0.32)", "rgba(255,140,0,0.95)", Math.max(2.5,w/450));
     ctx.font = `bold ${Math.max(12,w/95)}px system-ui`; ctx.textAlign="center"; ctx.textBaseline="middle"; ctx.lineWidth=3;
-    for (const r of [...same, ...(sel && !same.find((x:Region)=>x.raster_id===sel.raster_id) ? [sel] : [])]) {
+    const labeled = new Map<number, Region>();
+    for (const r of regs) { if (r.needs_review) labeled.set(r.raster_id, r); }
+    for (const r of same) labeled.set(r.raster_id, r);
+    if (sel) labeled.set(sel.raster_id, sel);
+    for (const r of labeled.values()) {
       const [cx,cy]=r.centroid||[0,0]; const label=r.number==null?"?":String(r.number);
-      ctx.strokeStyle="rgba(255,255,255,0.9)"; ctx.strokeText(label,cx,cy); ctx.fillStyle="#1d2229"; ctx.fillText(label,cx,cy);
+      ctx.strokeStyle="rgba(255,255,255,0.95)"; ctx.strokeText(label,cx,cy);
+      ctx.fillStyle = r.needs_review && r.number == null ? "#b4402f" : "#1d2229";
+      ctx.fillText(label,cx,cy);
     }
   }
   function drawPoly(ctx: CanvasRenderingContext2D, poly: number[][], fill:string, stroke:string, lw:number) {
@@ -368,7 +353,7 @@ export default function Home() {
     ctx.fillStyle=fill; ctx.strokeStyle=stroke; ctx.lineWidth=lw; ctx.fill(); ctx.stroke(); ctx.restore();
   }
 
-  useEffect(() => { if (scan && scan.status === "ready") drawOverlay(scan, regions, selected?.raster_id ?? null, selectedNumber); }, [scan, regions, selected, selectedNumber]);
+  useEffect(() => { if (canvasMode === "review" && scan && scan.status === "ready") drawOverlay(scan, regions, selected?.raster_id ?? null, selectedNumber); }, [canvasMode, scan, regions, selected, selectedNumber]);
 
   function localPointFromQuadEvent(e: React.PointerEvent) {
     const img = quadImgRef.current!;
@@ -433,7 +418,7 @@ export default function Home() {
         : undefined;
       const s = await client.createScan(project.id, file, quad);
       setSelectedProjectId(project.id);
-      setScan(s); setClusters([]); setRegions([]); setNumbers([]); setTemplate(null); setSelected(null); setSelectedNumber(null);
+      setScan(s); setRegions([]); setTemplate(null); setSelected(null); setSelectedNumber(null);
       void refreshProjects(project.id);
       refreshScan(s.id);
     } catch (e: unknown) { handleApiError(e, "Upload failed"); }
@@ -478,7 +463,7 @@ export default function Home() {
     try {
       const updated = await client.patchRegion(scanId, regionId, label);
       setSelected(updated); setSelectedNumber(updated.number ?? null);
-      const r = await client.getRegions(scanId); setRegions(r.regions || []); setNumbers(r.numbers || []);
+      const r = await client.getRegions(scanId); setRegions(r.regions || []);
       const s = await client.getScan(scanId); setScan(s);
       showToast(`Region ${updated.raster_id} set to ${label}`, "ok");
     } catch (err) {
@@ -486,75 +471,18 @@ export default function Home() {
     }
   }
 
-  async function refreshReview() {
-    if (!scan) return;
-    const scanId = scan.id;
-    try {
-      const [c, t, r, s] = await Promise.all([
-        client.getClusters(scanId),
-        client.getTokens(scanId),
-        client.getRegions(scanId),
-        client.getScan(scanId),
-      ]);
-      setClusters(c.clusters || []); setTokens(t.tokens || []); setRegions(r.regions || []); setNumbers(r.numbers || []); setScan(s);
-    } catch (err) {
-      handleApiError(err, "Failed to refresh review data");
-    }
-  }
-
-  async function applyCluster(clusterId:number, value:string) {
-    const label = Number(value); if (!label || !scan) return;
-    try {
-      const scanId = scan.id;
-      await client.patchCluster(scanId, clusterId, label);
-      await refreshReview();
-      showToast(`Cluster ${clusterId} set to ${label} (manual)`, "ok");
-    } catch (e: unknown) { handleApiError(e, "Failed to update cluster"); }
-  }
-
-  async function applyToken(tokenId:number, value:string) {
-    const label = Number(value); if (!label || !scan) return;
-    try {
-      const scanId = scan.id;
-      await client.patchToken(scanId, tokenId, label);
-      await refreshReview();
-      showToast(`Token ${tokenId} set to ${label} (manual)`, "ok");
-    } catch (e: unknown) { handleApiError(e, "Failed to update token"); }
-  }
-
-
-  async function savePalette() {
-    if (!scan) return;
-    const scanId = scan.id;
-    try {
-      const entries: Record<string, { hex: string; name: string }> = {};
-      for (const n of numbers) {
-        const hex = ((document.getElementById(`color-${n.number}`) as HTMLInputElement)?.value || "#cccccc").toUpperCase();
-        const name = (document.getElementById(`name-${n.number}`) as HTMLInputElement)?.value?.trim() || `Color ${n.number}`;
-        entries[String(n.number)] = { hex, name };
-      }
-      // Save the actual edited values from the form (preset dropdown is a helper to prefill).
-      await client.savePalette(scanId, { entries });
-      showToast("Palette saved", "ok");
-    } catch (err) { handleApiError(err, "Failed to save palette"); }
-  }
-
   async function finalize() {
     if (!scan) return;
     const scanId = scan.id;
     try {
       const t = await client.finalize(scanId);
-      setTemplate(t); showToast("Template finalized", "ok");
+      setTemplate(t);
+      setCanvasMode("color");
+      showToast("Coloring canvas ready", "ok");
       void refreshProjects(selectedProjectId ?? undefined);
     } catch (e: unknown) { handleApiError(e, "Failed to finalize template"); }
   }
 
-
-  function showRegion(r: Region) {
-    setSelected(r);
-    setSelectedNumber(r.number ?? null);
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  }
 
   async function handleFileChange(f: File | null) {
     setSelectedFile(f);
@@ -659,6 +587,10 @@ export default function Home() {
         {scan && (
           <ScanStatusSection
             scan={scan}
+            template={template}
+            onTemplateChange={setTemplate}
+            mode={canvasMode}
+            setMode={setCanvasMode}
             outline={outline}
             setOutline={setOutline}
             imgRef={imgRef}
@@ -670,39 +602,10 @@ export default function Home() {
             regions={regions}
             clearSelection={() => { setSelected(null); setSelectedNumber(null); }}
             saveRegionNumber={saveRegionNumber}
-          />
-        )}
-
-        {(clusters.length > 0 || regions.some((r: any) => r.needs_review)) && (
-          <ReviewSection
-            clusters={clusters}
-            tokens={tokens}
-            regions={regions}
-            selected={selected}
-            expandedClusters={expandedClusters}
-            setExpandedClusters={setExpandedClusters}
-            tokenFilter={tokenFilter}
-            setTokenFilter={setTokenFilter}
-            applyCluster={applyCluster}
-            applyToken={applyToken}
-            saveSpecificRegion={saveSpecificRegion}
-            showRegion={showRegion}
-            showToast={showToast}
-          />
-        )}
-
-        {numbers.length > 0 && (
-          <PaletteSection
-            numbers={numbers}
-            presets={presets}
-            presetId={presetId}
-            setPresetId={setPresetId}
-            savePalette={savePalette}
             finalize={finalize}
           />
         )}
 
-        {template && <TemplateSection template={template} onTemplateChange={setTemplate} />}
         </>
         )}
       </main>

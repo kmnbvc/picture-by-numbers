@@ -1,7 +1,7 @@
 # Picture by Numbers API
 
 FastAPI service for the scan and coloring flow: **upload → async worker →
-cluster/token/region review → palette mapping → template creation → fills**.
+cluster/token/region review → random color assignment on finalize → template creation → fills**.
 It reuses the M0 CV pipeline (`pbs_spike.scan.run_scan`) and adds persistence, a
 job queue, and the API used by the Next.js web app (`apps/web`).
 
@@ -78,7 +78,7 @@ var/storage/templates/<id>/label.png, outline.png, export.png
 | `GET` | `/healthz` | Liveness |
 | `GET` | `/readyz` | Readiness (DB + migrations) |
 | `GET` | `/metrics` | Prometheus-style operational metrics |
-| `GET` | `/v1/palettes` | Fixed acrylic presets |
+| `GET` | `/v1/palettes` | Fixed acrylic presets (legacy) |
 | `POST` | `/v1/projects` | Create a project |
 | `GET` | `/v1/projects/{id}` | Project and its scans |
 | `POST` | `/v1/projects/{id}/scans` | Multipart upload → `202` with a queued scan |
@@ -90,9 +90,9 @@ var/storage/templates/<id>/label.png, outline.png, export.png
 | `PATCH` | `/v1/scans/{id}/tokens/{tid}` | `{label}` — fix one token |
 | `GET` | `/v1/scans/{id}/regions` | Polygons, numbers, review flags, counts per number |
 | `PATCH` | `/v1/scans/{id}/regions/{rid}` | `{label}` — manual region override |
-| `GET/POST` | `/v1/scans/{id}/palette` | Current palette / save `paletteId` or custom `entries` |
-| `POST` | `/v1/scans/{id}/finalize` | Create a template → `201` |
-| `GET` | `/v1/templates/{id}` | Template metadata, palette, fills, progress and artifact URLs |
+| `GET/POST` | `/v1/scans/{id}/palette` | Legacy palette read/save (not used by finalize) |
+| `POST` | `/v1/scans/{id}/finalize` | Create a template with random colors → `201` |
+| `GET` | `/v1/templates/{id}` | Template metadata, generated colors, fills, progress and artifact URLs |
 | `GET` | `/v1/templates/{id}/fills` | Current fills and progress |
 | `PUT` | `/v1/templates/{id}/fills` | Batch deltas (`{fills:[{region_id,color_hex}]}`); `color_hex: null` clears a region's fill |
 | `DELETE` | `/v1/templates/{id}/fills` | Clear all fills for a template |
@@ -108,9 +108,10 @@ Interactive OpenAPI docs are at `/docs`.
 - Regions with no labelled token are flagged `needs_review`. A manual region
   correction is sticky: later cluster edits never overwrite it, and the old
   value is kept in `corrections`.
-- Finalizing requires a saved palette covering every numbered region. The
-  template's `label.png` keeps the RGB encoding `id = R | G<<8 | B<<16`;
-  `export.png` is a colored preview built from that raster and the palette.
+- Finalizing requires every region to have a number; colors are then generated
+  randomly (distinct, hue-spaced) and stored in `number_to_color`. The template's
+  `label.png` keeps the RGB encoding `id = R | G<<8 | B<<16`; `export.png` is a
+  colored preview built from that raster and the generated colors.
 
 ### Job queue
 

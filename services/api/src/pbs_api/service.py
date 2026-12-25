@@ -1,8 +1,10 @@
-"""Business logic for the scan → review → palette → template flow."""
+"""Business logic for the scan → review → template flow."""
 
 from __future__ import annotations
 
+import colorsys
 import json
+import random
 import re
 import shutil
 from collections import defaultdict
@@ -435,6 +437,24 @@ def _render_export(storage: Storage, label_key: str, raster_to_color: dict[str, 
     Image.fromarray(out, mode="RGB").save(target)
 
 
+def generate_random_colors(numbers: list[int]) -> dict[str, str]:
+    """Assign random, visually distinct colors to each number."""
+    count = len(numbers)
+    rng = random.SystemRandom()
+    slots = list(range(count))
+    rng.shuffle(slots)
+    out: dict[str, str] = {}
+    for number, slot in zip(numbers, slots):
+        hue = (slot / count + rng.uniform(-0.25 / count, 0.25 / count)) % 1.0
+        saturation = rng.uniform(0.55, 0.85)
+        value = rng.uniform(0.70, 0.98)
+        r, g, b = colorsys.hsv_to_rgb(hue, saturation, value)
+        out[str(number)] = "#{:02X}{:02X}{:02X}".format(
+            round(r * 255), round(g * 255), round(b * 255)
+        )
+    return out
+
+
 def finalize_scan(conn: Any, storage: Storage, scan_id: int) -> dict:
     scan = get_scan(conn, scan_id)
     if scan["status"] != "ready":
@@ -442,24 +462,20 @@ def finalize_scan(conn: Any, storage: Storage, scan_id: int) -> dict:
     if conn.execute("SELECT 1 FROM templates WHERE scan_id = ?", (scan_id,)).fetchone():
         raise StateError("scan has already been finalized")
 
-    palette = get_palette(conn, scan_id)
-    if palette is None:
-        raise StateError("save a palette before finalizing")
     regions = list_regions(conn, scan_id)
     unlabelled = [r["id"] for r in regions if r["number"] is None]
     if unlabelled:
         raise StateError(f"{len(unlabelled)} regions still need a number")
     numbers = sorted({int(r["number"]) for r in regions})
-    missing = [n for n in numbers if str(n) not in palette["entries"]]
-    if missing:
-        raise StateError(f"palette is missing numbers: {missing}")
 
-    number_to_color = {str(n): palette["entries"][str(n)]["hex"] for n in numbers}
+    # Colors are assigned randomly, evenly spread across the hue wheel.
+    number_to_color = generate_random_colors(numbers)
+
     now = utc_now()
     cur = conn.execute(
         "INSERT INTO templates(scan_id, palette_id, label_key, outline_key, width, height, "
-        "number_to_color_json, created_at) VALUES (?, ?, '', '', ?, ?, ?, ?)",
-        (scan_id, palette["id"], scan["width"], scan["height"], _dump(number_to_color), now),
+        "number_to_color_json, created_at) VALUES (?, NULL, '', '', ?, ?, ?, ?)",
+        (scan_id, scan["width"], scan["height"], _dump(number_to_color), now),
     )
     template_id = int(cur.lastrowid)
     base = storage.template_dir_key(template_id)

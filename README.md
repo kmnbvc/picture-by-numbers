@@ -4,27 +4,26 @@ Digitize a printed paint-by-numbers canvas into an interactive web coloring page
 
 > **Status:** M0 spike, the M1 scan slice, the M1 production port, and the M2 coloring canvas are implemented. See
 > `services/worker/README.md` for the CV spike, `services/api/README.md` for the
-> runnable upload → review → palette → template → fills flow,
+> runnable upload → canvas review/color → template → fills flow,
 > `docs/migrations-and-startup.md`
 > for the Compose/deployment runbook, and `artifacts/m0_report.md` for the latest M0 metrics.
 
 ## Overview
 
 The app takes a photo of a blank printed paint-by-numbers canvas (A4/A3, 1–99 colors),
-recognizes the number printed in every region, lets the user map each number to a fixed
-acrylic paint color, and turns the result into an interactive canvas where the user selects
-a number and applies its color to all matching regions.
+recognizes the number printed in every region, assigns a random color to each number
+automatically, and turns the result into an interactive canvas where the user selects
+a number and toggles its color on all matching regions.
 
 ### Flow
 
 1. **Capture** — phone camera with live blur/glare/coverage checks and a manual 4-corner fallback.
 2. **Rectify & segment** — perspective-correct the canvas, separate outlines from digits,
    extract region polygons and a region-ID raster.
-3. **Recognize** — cluster digit crops by shape; the user confirms up to 99 clusters
-   instead of hundreds of regions.
-4. **Map palette** — assign a color from a fixed acrylic preset to each number.
-5. **Color** — select a region/number, apply its color to that number, fill or clear the
-   canvas, and track progress.
+3. **Recognize** — cluster digit crops by shape and read labels with OCR; regions needing
+   manual correction are highlighted on the Scan status canvas for direct editing.
+4. **Color** — switch the same canvas to coloring mode; select a region/number, apply its
+   generated color to that number, fill or clear the canvas, and track progress.
 
 ### Non-goals (v1)
 
@@ -41,7 +40,7 @@ a number and applies its color to all matching regions.
 |---|---|
 | Core flow | Scan / recognize only |
 | Output | Interactive coloring web app |
-| Palette | Fixed purchasable acrylic preset, manually mapped after scan |
+| Colors | Generated randomly per number on finalize (distinct, spread across hues) |
 | Canvas | A4/A3, 1–99 colors, blank printed canvas |
 | Platform | Next.js web app, self-hosted, low volume |
 
@@ -51,10 +50,10 @@ a number and applies its color to all matching regions.
 ┌─────────────────────────────────────┐
 │ Next.js web app                     │
 │ camera + quality gate + 4-corner    │
-│ cluster review (≤99 labels)         │
-│ palette mapping                     │
-│ coloring canvas (native canvas +    │
-│ RGB-encoded label raster)           │
+│ needs-review highlighting on canvas │
+│ one canvas: number review ↔ coloring│
+│ random colors on finalize           │
+│ native canvas + label raster        │
 └───────────────┬─────────────────────┘
                 │ multipart upload / poll 1s
 ┌───────────────▼─────────────────────┐
@@ -82,8 +81,8 @@ a number and applies its color to all matching regions.
 - **Async worker:** segmentation + OCR takes 5–15 s on CPU — too long for an HTTP request.
 - **Postgres job queue:** `SELECT … FOR UPDATE SKIP LOCKED` gives a reliable single worker
   with retries and no Redis.
-- **Cluster-first recognition:** the user reviews ≤99 shape clusters rather than hundreds
-  of individual regions.
+- **Cluster-first recognition:** OCR suggests labels for ≤99 shape clusters; only regions
+  flagged for manual correction are edited on the canvas.
 - **RGB-encoded region-ID PNG:** O(1) tap hit-testing in the browser via `getImageData`.
 - **Local disk for MVP:** fewer moving parts; swap in S3/R2 when scaling.
 
@@ -136,30 +135,32 @@ A kit uses one font, so individual OCR is unnecessary:
 1. Group digit components into number tokens by proximity.
 2. Normalize each crop (32×32, deskewed, contrast-normalized) and cluster by shape.
 3. OCR each cluster's medoid with PaddleOCR (digit whitelist) to suggest a label.
-4. The user confirms ≤ 99 clusters; each confirmation labels every occurrence at once.
-5. Flag low-purity clusters (e.g., merged 6/9, 3/8) for token-level review.
+4. Suggest a label for each of the ≤ 99 clusters with PaddleOCR (digit whitelist).
+5. Flag low-purity clusters (e.g., merged 6/9, 3/8) and unlabelled regions for correction
+   on the canvas (the API also supports cluster/token/region label patches).
 
 Expected auto-purity on clean scans: > 95%, reaching effectively 100% after a short
 review. Corrections are persisted as training data.
 
 ### 5. Assign to regions
 
-Point-in-polygon on the token centroid → region. Regions with no token or a
-low-confidence cluster are marked `needs_review`.
+Point-in-polygon on the token centroid → region. Regions with no labelled token are marked
+`needs_review` and highlighted in red on the Scan status canvas so the user can enter the
+correct number directly.
 
-### 6. Palette mapping
+### 6. Random color assignment
 
-Show distinct numbers with counts and a representative crop; the user assigns a color
-from a fixed acrylic preset or a custom hex. The palette is saved for the scan and used
-when finalizing its template. With K ≤ 99, this takes under a minute.
+When the user finalizes a template, each distinct number gets a random, visually distinct
+color (hue-spaced, randomized saturation/value) with no manual palette step.
 
 ### 7. Interactive coloring
 
-- Static outline/background layer plus colored polygons drawn on a native canvas overlay.
+- The Scan status canvas toggles between number review and coloring; in coloring mode a
+  static outline/background layer plus colored polygons are drawn on a native canvas overlay.
 - Hit-test by sampling the RGB-encoded label PNG at the clicked point.
 - Render number labels on sufficiently large regions.
 - Select a region to highlight every region with the same number.
-- Toggle the selected number group between its palette color and clear, fill the whole
+- Toggle the selected number group between its generated color and clear, fill the whole
   canvas, or clear all fills.
 - Track overall and per-number progress; fills are saved through the API and restored when
   the template is reopened.
@@ -189,7 +190,7 @@ Clusters are derived from current token labels; there is no separate `clusters` 
 ## API
 
 ```
-GET    /v1/palettes                     fixed acrylic presets
+GET    /v1/palettes                     fixed acrylic presets (legacy)
 POST   /v1/projects
 GET    /v1/projects
 GET    /v1/projects/{id}                project and its scans
@@ -203,7 +204,7 @@ PATCH  /v1/scans/{id}/tokens/{tid}      { label }
 GET    /v1/scans/{id}/regions           polygons + numbers + flags
 PATCH  /v1/scans/{id}/regions/{rid}     { number }
 GET    /v1/scans/{id}/region-at?x=&y=   hit-test
-GET/POST /v1/scans/{id}/palette         { paletteId | entries }
+GET/POST /v1/scans/{id}/palette         legacy palette (not used by finalize)
 POST   /v1/scans/{id}/finalize          → template
 GET    /v1/scans/{id}/template
 GET    /v1/templates/{id}               regions, palette, fills, progress, URLs
@@ -237,7 +238,7 @@ GET    /v1/templates/{id}/{label,outline,export}.png
 | Milestone | Scope |
 |---|---|
 | **M0 spike (done)** | Rectification + segmentation + token clustering on 10 synthetic canvases; 10/10 quads, 88/88 regions, 100% cluster purity on labelled tokens. PaddleOCR 3.7 is now the default backend on the pinned Python 3.12 runtime; RapidOCR is retained as an optional A/B backend. |
-| **M1 slice (done)** | Python vertical slice: multipart upload, Postgres-backed async worker, cluster/token/region review, palette mapping, template creation. The Next.js web app (`apps/web`) is the primary UI; see `services/api/README.md`. |
+| **M1 slice (done)** | Python vertical slice: multipart upload, Postgres-backed async worker, cluster/token/region review, automatic random color assignment, template creation. The Next.js web app (`apps/web`) is the primary UI; see `services/api/README.md`. |
 | **M1 production (done)** | Next.js web app + FastAPI/SQLAlchemy + Postgres/Alembic + Docker Compose; advisory capture gate, single-password auth, optional HTTPS cookie (`PBS_AUTH_COOKIE_SECURE`) |
 | **M2 (weeks 2–3, done)** | Coloring canvas: select-by-number, apply color, fill canvas, clear, progress, persisted fills |
 | **M3 (week 3–4)** | Golden-set tuning, capture guidance, UI polish, error handling |
