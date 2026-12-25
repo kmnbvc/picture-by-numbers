@@ -47,6 +47,7 @@ export function ScanStatusSection({
   const [colorNumber, setColorNumber] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [draftColor, setDraftColor] = useState<string | null>(null);
   const colorLabelRef = useRef<ImageData | null>(null);
   const regionByRasterRef = useRef<Map<number, TemplateRegion>>(new Map());
 
@@ -68,6 +69,7 @@ export function ScanStatusSection({
 
   const selectedRegions = useMemo(() => (colorNumber == null ? [] : templateRegions.filter((r) => r.number === colorNumber)), [templateRegions, colorNumber]);
   const selectedColor = colorNumber == null ? null : (template?.number_to_color?.[String(colorNumber)] ?? null);
+  useEffect(() => { setDraftColor(selectedColor); }, [selectedColor, colorNumber, template?.id]);
   const selectedAllFilled = selectedRegions.length > 0 && selectedRegions.every((r) => Boolean(fills[Number(r.id)]));
 
   const progress = useMemo<Progress>(() => {
@@ -172,6 +174,30 @@ export function ScanStatusSection({
     finally { setBusy(false); }
   }
 
+  async function shuffleColors() {
+    if (!template) return;
+    setBusy(true); setMessage("Shuffling colors...");
+    try {
+      const refreshed = await client.shuffleTemplateColors(template.id);
+      onTemplateChange(refreshed);
+      setMessage("Colors shuffled.");
+    } catch (error) {
+      setMessage(`Shuffle failed: ${errorMessage(error)}`);
+    } finally { setBusy(false); }
+  }
+
+  async function changeColor(number: number, colorHex: string) {
+    if (!template) return;
+    setBusy(true);
+    try {
+      const refreshed = await client.setTemplateColor(template.id, number, colorHex);
+      onTemplateChange(refreshed);
+      setMessage(`Color for number ${number} updated.`);
+    } catch (error) {
+      setMessage(`Color update failed: ${errorMessage(error)}`);
+    } finally { setBusy(false); }
+  }
+
   const selectedProgress = progress.by_number.find((e) => e.number === colorNumber);
   const ready = scan.status === "ready";
   const needsReview = regions.filter((r) => r.needs_review).length;
@@ -236,14 +262,23 @@ export function ScanStatusSection({
                 <div><span className="hint">Region</span> <b>{colorSelected ? `#${colorSelected.raster_id}` : "—"}</b></div>
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                   <span className="hint">Color</span>
-                  <span className="color-swatch" style={{ background: selectedColor || "#f3f3f3" }} />
+                  <input
+                    type="color"
+                    aria-label="Pick color for selected number"
+                    value={draftColor || selectedColor || "#cccccc"}
+                    disabled={busy || colorNumber == null || !selectedColor}
+                    onChange={(e) => { const v = e.target.value.toUpperCase(); setDraftColor(v); if (colorNumber != null && v !== selectedColor) void changeColor(colorNumber, v); }}
+                    style={{ width: 34, height: 30, padding: 0, border: "1px solid var(--line)", borderRadius: 8, background: "transparent", cursor: colorNumber == null ? "not-allowed" : "pointer" }}
+                  />
                   <code>{selectedColor || "—"}</code>
                 </div>
+                <p className="hint" style={{ margin: 0 }}>Pick a custom color for this number, or use Shuffle colors.</p>
                 {selectedProgress && <div className="hint">{selectedProgress.filled}/{selectedProgress.total} already filled</div>}
               </div>
               <div className="row" style={{ marginBottom: 12 }}>
                 <button className="primary" onClick={() => void toggleColor()} disabled={busy || colorNumber == null || selectedRegions.length === 0 || (!selectedAllFilled && !selectedColor)}>{selectedAllFilled ? "Clear color" : "Apply color"}</button>
                 <button onClick={() => void fillEntireCanvas()} disabled={busy || templateRegions.length === 0}>Fill canvas</button>
+                <button onClick={() => void shuffleColors()} disabled={busy || numbers.length === 0}>Shuffle colors</button>
                 <button onClick={() => void clearCanvas()} disabled={busy}>Clear</button>
               </div>
               <div style={{ marginBottom: 12 }}>
@@ -252,11 +287,20 @@ export function ScanStatusSection({
               </div>
               <div className="color-list">
                 {progress.by_number.map((entry) => (
-                  <button key={entry.number} className={`color-list-item ${colorNumber === entry.number ? "active" : ""}`} onClick={() => { setColorSelected(null); setColorNumber(entry.number); setMessage(`Number ${entry.number} selected — ${entry.total} region(s).`); }}>
-                    <span className="color-swatch" style={{ background: entry.color_hex || "#f3f3f3" }} />
+                  <div key={entry.number} className={`color-list-item ${colorNumber === entry.number ? "active" : ""}`} role="button" tabIndex={0} onClick={() => { setColorSelected(null); setColorNumber(entry.number); setMessage(`Number ${entry.number} selected — ${entry.total} region(s).`); }} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setColorSelected(null); setColorNumber(entry.number); setMessage(`Number ${entry.number} selected — ${entry.total} region(s).`); } }}>
+                    <label className="color-swatch" style={{ background: entry.color_hex || "#f3f3f3", cursor: busy ? "not-allowed" : "pointer", position: "relative", display: "inline-block" }} title={`Change color for number ${entry.number}`} onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="color"
+                        aria-label={`Pick color for number ${entry.number}`}
+                        value={entry.color_hex || "#cccccc"}
+                        disabled={busy}
+                        onChange={(e) => { const v = e.target.value.toUpperCase(); setColorNumber(entry.number); void changeColor(entry.number, v); }}
+                        style={{ position: "absolute", inset: 0, opacity: 0, cursor: busy ? "not-allowed" : "pointer", width: "100%", height: "100%" }}
+                      />
+                    </label>
                     <span className="color-list-main"><b>Number {entry.number}</b><span className="hint">{entry.filled}/{entry.total}</span></span>
                     <span className="color-list-bar"><span style={{ width: `${entry.total ? (entry.filled / entry.total) * 100 : 0}%` }} /></span>
-                  </button>
+                  </div>
                 ))}
               </div>
               {message && <p className="hint" style={{ marginTop: 12 }}>{message}</p>}

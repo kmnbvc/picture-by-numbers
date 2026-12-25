@@ -437,6 +437,20 @@ def _render_export(storage: Storage, label_key: str, raster_to_color: dict[str, 
     Image.fromarray(out, mode="RGB").save(target)
 
 
+def regenerate_template_export(conn: Any, storage: Storage, template_id: int) -> None:
+    template = get_template_row(conn, template_id)
+    regions = list_regions(conn, int(template["scan_id"]))
+    number_to_color = _load(template["number_to_color_json"], {})
+    raster_to_color = {
+        str(r["raster_id"]): number_to_color[str(r["number"])]
+        for r in regions
+        if r.get("number") is not None and str(r["number"]) in number_to_color
+    }
+    export_key = template.get("export_key") or f"{storage.template_dir_key(template_id)}/export.png"
+    _render_export(storage, template["label_key"], raster_to_color, storage.path(export_key))
+    conn.execute("UPDATE templates SET export_key = ? WHERE id = ?", (export_key, template_id))
+
+
 def generate_random_colors(numbers: list[int]) -> dict[str, str]:
     """Assign random, visually distinct colors to each number."""
     count = len(numbers)
@@ -628,4 +642,60 @@ def apply_fill_deltas(
 def clear_fills(conn: Any, template_id: int) -> dict[str, Any]:
     get_template_row(conn, template_id)
     conn.execute("DELETE FROM fills WHERE template_id = ?", (template_id,))
+    return get_template(conn, template_id)
+
+
+def _recolor_filled_regions(
+    conn: Any, template_id: int, scan_id: int, number: int, color_hex: str, now: str
+) -> None:
+    # Keep existing fills visually consistent with the updated number->color mapping.
+    conn.execute(
+        """
+        UPDATE fills SET color_hex = ?, updated_at = ?
+        WHERE template_id = ? AND region_id IN (
+            SELECT id FROM regions WHERE scan_id = ? AND number = ?
+        )
+        """,
+        (color_hex, now, template_id, scan_id, int(number)),
+    )
+
+
+def shuffle_template_colors(conn: Any, storage: Storage, template_id: int) -> dict[str, Any]:
+    template = get_template_row(conn, template_id)
+    scan_id = int(template["scan_id"])
+    regions = list_regions(conn, scan_id)
+    numbers = sorted({int(r["number"]) for r in regions if r.get("number") is not None})
+    number_to_color = generate_random_colors(numbers)
+    now = utc_now()
+    conn.execute(
+        "UPDATE templates SET number_to_color_json = ? WHERE id = ?",
+        (_dump(number_to_color), template_id),
+    )
+    for number in numbers:
+        _recolor_filled_regions(conn, template_id, scan_id, number, number_to_color[str(number)], now)
+    regenerate_template_export(conn, storage, template_id)
+    return get_template(conn, template_id)
+
+
+def set_template_color(
+    conn: Any, storage: Storage, template_id: int, number: int, color_hex: str
+) -> dict[str, Any]:
+    template = get_template_row(conn, template_id)
+    scan_id = int(template["scan_id"])
+    regions = list_regions(conn, scan_id)
+    numbers = sorted({int(r["number"]) for r in regions if r.get("number") is not None})
+    if number not in set(numbers):
+        raise NotFoundError(f"number {number} not found in template {template_id}")
+    if not isinstance(color_hex, str) or not HEX_RE.match(color_hex):
+        raise StateError(f"invalid color for number {number}: {color_hex}")
+    number_to_color = _load(template["number_to_color_json"], {})
+    normalized = {str(n): str(number_to_color.get(str(n), "#CCCCCC")).upper() for n in numbers}
+    normalized[str(int(number))] = color_hex.upper()
+    now = utc_now()
+    conn.execute(
+        "UPDATE templates SET number_to_color_json = ? WHERE id = ?",
+        (_dump(normalized), template_id),
+    )
+    _recolor_filled_regions(conn, template_id, scan_id, number, normalized[str(int(number))], now)
+    regenerate_template_export(conn, storage, template_id)
     return get_template(conn, template_id)

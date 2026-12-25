@@ -44,3 +44,14 @@ class FillDelta(BaseModel):
 
 class FillBatchRequest(BaseModel):
     fills: list[FillDelta] = Field(default_factory=list, max_length=10000)
+
+
+class TemplateColorRequest(BaseModel):
+    color_hex: str
+
+    @model_validator(mode="after")
+    def valid_hex(self) -> "TemplateColorRequest":
+        if not re.match(r"^#[0-9a-fA-F]{6}$", self.color_hex):
+            raise ValueError("color_hex must be #RRGGBB")
+        self.color_hex = self.color_hex.upper()
+        return self

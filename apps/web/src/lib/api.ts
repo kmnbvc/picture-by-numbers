@@ -128,4 +128,8 @@ export const client = {
     }),
   clearFills: (templateId: number) =>
     request<FillsResponse>(`/v1/templates/${templateId}/fills`, { method: "DELETE" }),
+  shuffleTemplateColors: (templateId: number) =>
+    request<Template>(`/v1/templates/${templateId}/colors/shuffle`, { method: "POST" }),
+  setTemplateColor: (templateId: number, number: number, colorHex: string) =>
+    request<Template>(`/v1/templates/${templateId}/colors/${number}`, { method: "PATCH", ...jsonBody({ color_hex: colorHex }) }),
 };

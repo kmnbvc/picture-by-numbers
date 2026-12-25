@@ -23,7 +23,7 @@ from .config import Settings
 from .db import Database
 from .observability import capture_exception, configure_logging, init_sentry, install_metrics_middleware, metrics
 from .palettes import PRESETS
-from .schemas import FillBatchRequest, LabelPatch, PaletteRequest, ProjectCreate
+from .schemas import FillBatchRequest, LabelPatch, PaletteRequest, ProjectCreate, TemplateColorRequest
 from .storage import ALLOWED_SUFFIXES, Storage
 from .worker import ScanWorker
 
@@ -535,6 +535,18 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
     def template(template_id: int, request: Request) -> dict:
         with _db(request).connect() as conn:
             return _decorate_template(service.get_template(conn, template_id))
+
+    @app.post("/v1/templates/{template_id}/colors/shuffle", dependencies=auth)
+    def shuffle_template_colors(template_id: int, request: Request) -> dict:
+        with _db(request).connect() as conn:
+            return _decorate_template(service.shuffle_template_colors(conn, _storage(request), template_id))
+
+    @app.patch("/v1/templates/{template_id}/colors/{number}", dependencies=auth)
+    def set_template_color(template_id: int, number: int, body: TemplateColorRequest, request: Request) -> dict:
+        with _db(request).connect() as conn:
+            return _decorate_template(
+                service.set_template_color(conn, _storage(request), template_id, number, body.color_hex)
+            )
 
     @app.get("/v1/templates/{template_id}/fills", dependencies=auth)
     def template_fills(template_id: int, request: Request) -> dict:

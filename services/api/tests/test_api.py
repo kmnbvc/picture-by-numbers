@@ -258,6 +258,52 @@ def test_finalize_assigns_random_colors_automatically(client: TestClient, monkey
     assert all(v == v.upper() and service.HEX_RE.match(v) for v in generated.values())
 
 
+def test_template_color_shuffle_and_pick(client: TestClient):
+    template = _finalized_template(client)
+    template_id = template["id"]
+    original = dict(template["number_to_color"])
+    assert set(original) == {"1"}
+
+    # Set a specific color for number 1.
+    picked = client.patch(
+        f"/v1/templates/{template_id}/colors/1", json={"color_hex": "#3366aa"}
+    )
+    assert picked.status_code == 200, picked.text
+    body = picked.json()
+    assert body["number_to_color"]["1"] == "#3366AA"
+
+    # Existing fills are recolored when the number's color changes.
+    region_id = template["regions"][0]["id"]
+    assert client.put(
+        f"/v1/templates/{template_id}/fills",
+        json={"fills": [{"region_id": region_id, "color_hex": "#3366AA"}]},
+    ).status_code == 200
+    repicked = client.patch(
+        f"/v1/templates/{template_id}/colors/1", json={"color_hex": "#00ff00"}
+    ).json()
+    fills = {f["region_id"]: f["color_hex"] for f in repicked["fills"]}
+    assert fills[region_id] == "#00FF00"
+    assert repicked["regions"][0]["target_color_hex"] == "#00FF00"
+
+    # Shuffle regenerates colors (persisted) and keeps fills consistent.
+    shuffled = client.post(f"/v1/templates/{template_id}/colors/shuffle")
+    assert shuffled.status_code == 200, shuffled.text
+    shuffled_body = shuffled.json()
+    assert set(shuffled_body["number_to_color"]) == {"1"}
+    new_color = shuffled_body["number_to_color"]["1"]
+    assert service.HEX_RE.match(new_color)
+    fills_after = {f["region_id"]: f["color_hex"] for f in shuffled_body["fills"]}
+    assert fills_after[region_id] == new_color
+
+    # Validation / unknown number.
+    assert client.patch(
+        f"/v1/templates/{template_id}/colors/999", json={"color_hex": "#112233"}
+    ).status_code == 404
+    assert client.patch(
+        f"/v1/templates/{template_id}/colors/1", json={"color_hex": "blue"}
+    ).status_code == 422
+
+
 def test_invalid_upload_fails_the_job(client: TestClient):
     project = client.post("/v1/projects", json={"title": "Broken"}).json()
     response = client.post(
