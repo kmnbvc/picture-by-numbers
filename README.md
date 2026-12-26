@@ -269,7 +269,7 @@ infra/                 Compose + Caddy
 
 ### Local dev (API + web)
 
-You can use the [`run-local.sh` script](run-local.sh) as an alternative to the manual setup below — it starts the API with the in-process worker, waits for readiness, and then starts the Next.js dev server.
+You can use the [`run-local.sh`](run-local.sh) script as an alternative to the manual setup below — it starts the API with the in-process worker, waits for readiness, and then starts the Next.js dev server.
 
 If you prefer the manual approach:
 
