@@ -55,6 +55,15 @@ def test_full_scan_to_template_flow(client: TestClient):
     assert scan["regions_total"] == 20
     assert scan["quality"]["quad_detected"] is True
 
+    project_detail = client.get(f"/v1/projects/{scan['project_id']}").json()
+    assert len(project_detail["scans"]) == 1
+    listed = project_detail["scans"][0]
+    assert listed["status"] == "ready"
+    assert listed["regions_total"] == 20
+    assert listed["regions_needs_review"] == scan["regions_needs_review"]
+    assert listed["source_name"] == "canvas.jpg"
+    assert listed["template_id"] is None
+
     rectified = client.get(f"/v1/scans/{scan['id']}/rectified.png")
     assert rectified.status_code == 200
     assert client.get(f"/v1/scans/{scan['id']}/label.png").status_code == 200
@@ -117,6 +126,7 @@ def test_full_scan_to_template_flow(client: TestClient):
     assert len(template["regions"]) == 20
     assert client.get(template["urls"]["label"]).status_code == 200
     assert client.get(template["urls"]["outline"]).status_code == 200
+    assert client.get(f"/v1/projects/{scan['project_id']}").json()["scans"][0]["template_id"] == template["id"]
 
     export = client.get(template["urls"]["export"])
     assert export.status_code == 200

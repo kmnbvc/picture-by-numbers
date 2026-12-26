@@ -11,7 +11,6 @@ type Props = {
   template: any | null;
   onTemplateChange: (template: any) => void;
   mode: "review" | "color";
-  setMode: (v: "review" | "color") => void;
   outline: boolean;
   setOutline: (v: boolean) => void;
   imgRef: RefObject<HTMLImageElement | null>;
@@ -38,7 +37,7 @@ function hexToRgba(hex: string, alpha: number): string {
 }
 
 export function ScanStatusSection({
-  scan, template, onTemplateChange, mode, setMode,
+  scan, template, onTemplateChange, mode,
   outline, setOutline, imgRef, canvasRef, onImageClick, onImageLoad,
   selected, selectedNumber, regions, clearSelection, saveRegionNumber,
   finalize,
@@ -50,6 +49,7 @@ export function ScanStatusSection({
   const [draftColor, setDraftColor] = useState<string | null>(null);
   const colorLabelRef = useRef<ImageData | null>(null);
   const regionByRasterRef = useRef<Map<number, TemplateRegion>>(new Map());
+  const regionNumberRef = useRef<HTMLInputElement>(null);
 
   const templateRegions = useMemo(() => (template?.regions || []) as TemplateRegion[], [template?.regions]);
   const serverFills = useMemo<FillMap>(() => {
@@ -60,6 +60,7 @@ export function ScanStatusSection({
   const [fills, setFills] = useState<FillMap>(serverFills);
   useEffect(() => { colorLabelRef.current = null; setColorSelected(null); setColorNumber(null); }, [template?.id]);
   useEffect(() => { setFills(serverFills); }, [serverFills]);
+  useEffect(() => { if (selected) regionNumberRef.current?.focus(); }, [selected?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const numbers = useMemo<number[]>(() => {
     const fromProgress = (template?.progress?.by_number || []).map((e: any) => Number(e.number));
@@ -205,18 +206,17 @@ export function ScanStatusSection({
 
   return (
     <section className="card">
-      <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
-        <h2 style={{ margin: 0 }}><span className="step">2</span>Scan status</h2>
-        {template && ready && (
-          <div className="row" style={{ gap: 6 }}>
-            <button className={mode === "review" ? "primary" : ""} onClick={() => { setMode("review"); setMessage(null); requestAnimationFrame(() => onImageLoad()); }}>Review numbers</button>
-            <button className={mode === "color" ? "primary" : ""} onClick={() => { setMode("color"); setMessage(null); requestAnimationFrame(() => { void ensureLabelData().then(() => drawColorOverlay()); }); }}>Color canvas</button>
-          </div>
-        )}
-      </div>
-      <p>{ready ? `Ready — ${scan.regions_total} regions, ${scan.regions_needs_review} need review` : scan.status}{scan.error ? `: ${scan.error}` : ""}</p>
-      <div className="progress"><div style={{ width: ready || scan.status === "failed" ? "100%" : scan.status === "running" ? "55%" : "15%" }} /></div>
-      {scan.quality && <p className="hint">Quad {scan.quality.quad_detected ? "detected" : "estimated"} · coverage {Math.round((scan.quality.coverage || 0) * 100)}% · blur {Number(scan.quality.blur_variance || 0).toFixed(1)}</p>}
+      <h2 style={{ margin: 0 }}><span className="step">{mode === "color" ? "3" : "2"}</span>{mode === "color" ? "Coloring template" : "Scan status"}</h2>
+      {mode === "color" && <p></p>}
+      {mode === "color" && <p className="hint">Click a region or a number to paint every region with that number.
+        You can also pick custom colors or shuffle the palette.</p>}
+      {mode !== "color" && (
+        <>
+          <p>{ready ? `Ready — ${scan.regions_total} regions, ${scan.regions_needs_review} need review` : scan.status}{scan.error ? `: ${scan.error}` : ""}</p>
+          <div className="progress"><div style={{ width: ready || scan.status === "failed" ? "100%" : scan.status === "running" ? "55%" : "15%" }} /></div>
+          {scan.quality && <p className="hint">Quad {scan.quality.quad_detected ? "detected" : "estimated"} · coverage {Math.round((scan.quality.coverage || 0) * 100)}% · blur {Number(scan.quality.blur_variance || 0).toFixed(1)}</p>}
+        </>
+      )}
 
       {ready && scan.urls && (
         <div className="viewer">
@@ -237,7 +237,7 @@ export function ScanStatusSection({
             <aside className="viewer-info">
               <h3>Region inspector</h3>
               <p className="hint">Red-highlighted regions need a number — click one and enter it below. Click any region to highlight all regions with the same number.</p>
-              <div className="row" style={{ marginBottom: 10 }}>
+              <div className="row" style={{ marginBottom: 10, alignItems: "center" }}>
                 <label style={{ display: "flex", gap: 8, alignItems: "center" }}><input type="checkbox" checked={outline} onChange={e => setOutline(e.target.checked)} /> Show outlines</label>
                 <button onClick={clearSelection}>Clear</button>
               </div>
@@ -250,9 +250,8 @@ export function ScanStatusSection({
                 <div><span className="hint">Number</span> <b>{selected.number ?? "—"}</b></div>
                 <div><span className="hint">State</span> {selected.manual ? <span className="badge manual">manual correction</span> : <span className="badge auto">auto from tokens</span>}</div>
                 <div><span className="hint">Same number highlighted</span> <b>{selectedNumber == null ? "—" : regions.filter(r => r.number === selectedNumber).length}</b></div>
-                <div className="row"><label>Number<input key={selected.id} id="region-number" type="number" min={1} max={MAX_NUMBERS} defaultValue={selected.number ?? ""} /></label><button className="primary" onClick={saveRegionNumber}>Save</button></div>
+                <div className="row"><label>Number<input ref={regionNumberRef} key={selected.id} id="region-number" type="number" min={1} max={MAX_NUMBERS} defaultValue={selected.number ?? ""} /></label><button className="primary" onClick={saveRegionNumber}>Save</button></div>
               </div> : <p className="hint">No region selected.</p>}
-              {template && <p className="hint" style={{ marginTop: 12 }}>Template ready — switch to <b>Color canvas</b> to paint.</p>}
             </aside>
           ) : (
             <aside className="viewer-info">

@@ -5,6 +5,7 @@ import type { Gate, Point } from "../lib/types";
 type Props = {
   title: string;
   setTitle: (v: string) => void;
+  titleDisabled?: boolean;
   onUpload: () => void;
   file: File | null;
   gate: Gate | null;
@@ -32,13 +33,13 @@ type Props = {
 };
 
 export function CaptureSection(props: Props) {
-  const { title, setTitle, onUpload, file, gate, liveGate, cameraOn, cameraError, startCamera, stopCamera, capturePhoto, onFileChange, videoRef, fileUrl, quadPoints, quadImageSize, showQuadEditor, setShowQuadEditor, resetQuad, activeQuadCorner, setActiveQuadCorner, nudgeActiveQuadCorner, quadImgRef, onQuadPointerDown, onQuadPointerMove, onQuadPointerUp } = props;
+  const { title, setTitle, titleDisabled, onUpload, file, gate, liveGate, cameraOn, cameraError, startCamera, stopCamera, capturePhoto, onFileChange, videoRef, fileUrl, quadPoints, quadImageSize, showQuadEditor, setShowQuadEditor, resetQuad, activeQuadCorner, setActiveQuadCorner, nudgeActiveQuadCorner, quadImgRef, onQuadPointerDown, onQuadPointerMove, onQuadPointerUp } = props;
   return (
     <section className="card">
       <h2><span className="step">1</span>Upload a canvas</h2>
       <p className="hint">Use your camera for live quality feedback, or pick an existing photo. Quality checks run on the client before upload.</p>
       <div className="row">
-        <label>Project title<input value={title} onChange={e => setTitle(e.target.value)} maxLength={120} /></label>
+        <label>Project title<input value={title} onChange={e => setTitle(e.target.value)} maxLength={120} disabled={titleDisabled} /></label>
         <label>Canvas photo<input type="file" accept=".jpg,.jpeg,.png,.webp" onChange={async e => { onFileChange(e.target.files?.[0] || null); }} /></label>
         <button className="primary" onClick={onUpload}>Upload &amp; scan</button>
       </div>

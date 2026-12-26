@@ -312,13 +312,17 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
     def project(project_id: int, request: Request) -> dict:
         with _db(request).connect() as conn:
             scans = service.list_scans(conn, project_id)
-            # lightweight resume info: attach template id when present
+            # lightweight resume info: attach template id and region/review counts
             for scan in scans:
                 row = conn.execute(
                     "SELECT id FROM templates WHERE scan_id = ? ORDER BY id DESC LIMIT 1",
                     (scan["id"],),
                 ).fetchone()
                 scan["template_id"] = int(row["id"]) if row else None
+                scan["regions_total"] = conn.execute(
+                    "SELECT COUNT(*) AS n FROM regions WHERE scan_id = ?", (scan["id"],)
+                ).fetchone()["n"]
+                scan["regions_needs_review"] = service.count_needs_review(conn, scan["id"])
             return service.get_project(conn, project_id) | {"scans": scans}
 
     @app.post("/v1/projects/{project_id}/scans", status_code=202, dependencies=auth)

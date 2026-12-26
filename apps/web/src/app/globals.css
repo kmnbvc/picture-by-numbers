@@ -11,9 +11,10 @@ header{padding:24px max(24px,calc((100vw - 1100px)/2)) 8px} header h1{margin:0;f
 main{max-width:1100px;margin:0 auto;padding:16px 24px 64px;display:grid;gap:16px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;box-shadow:0 1px 2px rgba(16,24,40,.04)}
 .card h2{margin:0 0 10px;font-size:18px}.step{display:inline-grid;place-items:center;width:26px;height:26px;margin-right:8px;border-radius:50%;background:var(--accent);color:#fff;font-size:13px}
-.hint{color:var(--muted);margin:4px 0 14px}.row{display:flex;flex-wrap:wrap;gap:16px;align-items:end}
+.hint{color:var(--muted);margin:4px 0 14px}.block-title{font-weight:600;font-size:13px;margin:0 0 6px}.row{display:flex;flex-wrap:wrap;gap:16px;align-items:end}
 label{display:grid;gap:5px;font-weight:600;font-size:13px} input,select,button{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink)}
 button{cursor:pointer;font-weight:600;background:#f3f5f8} button.primary{background:var(--accent);border-color:var(--accent);color:#fff} button:disabled{opacity:.5;cursor:not-allowed}
+input:disabled{background:#f3f5f8;color:var(--muted);cursor:not-allowed}
 .progress{height:8px;background:#e9ecf2;border-radius:99px;overflow:hidden}.progress>div{height:100%;width:8%;background:var(--accent);transition:width .3s}
 .viewer{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;align-items:start;margin-top:12px}
 .viewer-stage-wrap{border:1px solid var(--line);border-radius:8px;background:#fafafa;overflow:auto;max-height:72vh}
@@ -63,3 +64,10 @@ button{cursor:pointer;font-weight:600;background:#f3f5f8} button.primary{backgro
 .color-list-main{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
 .color-list-bar{grid-column:1 / -1;height:6px;background:#edf0f5;border-radius:99px;overflow:hidden}
 .color-list-bar > span{display:block;height:100%;background:var(--accent)}
+
+/* navigation */
+.button-link{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:#f3f5f8;color:var(--ink);text-decoration:none;font-weight:600;font:inherit;cursor:pointer}
+.button-link.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.breadcrumbs{display:flex;gap:8px;align-items:center;flex-wrap:wrap;color:var(--muted);font-size:13px;margin:0 0 10px}
+.breadcrumbs a{color:var(--accent);text-decoration:none}
+.breadcrumbs a:hover{text-decoration:underline}
