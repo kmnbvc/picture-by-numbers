@@ -175,12 +175,19 @@ until curl -fsS "${BASE_URL}/healthz" >/dev/null 2>&1; do
 done
 ok "Caddy -> API /healthz"
 
-# Readiness + metrics through Caddy
+# Readiness through Caddy. /metrics is intentionally not public (Caddy returns 403);
+# Prometheus scrapes it internally at api:8000, so verify it from inside the API container.
 curl -fsS "${BASE_URL}/readyz" >/dev/null
 ok "Caddy -> API /readyz"
-metrics_text="$(curl -fsS "${BASE_URL}/metrics")"
+public_metrics_status="$(curl -s -o /dev/null -w '%{http_code}' "${BASE_URL}/metrics")"
+[[ "$public_metrics_status" == "403" ]] || { err "Expected 403 for public /metrics, got ${public_metrics_status}"; exit 1; }
+ok "Caddy blocks public /metrics (403)"
+metrics_text="$("${COMPOSE[@]}" exec -T api python -c '
+import urllib.request
+print(urllib.request.urlopen("http://localhost:8000/metrics", timeout=5).read().decode())
+')"
 printf '%s' "$metrics_text" | grep -q "pbs_http_requests_total" || { err "/metrics missing pbs_http_requests_total"; exit 1; }
-ok "Caddy -> API /metrics"
+ok "API -> /metrics (internal api:8000)"
 
 # Auth status through Caddy (also proves /v1 routing)
 auth_status="$(curl -fsS "${BASE_URL}/v1/auth/status")"
