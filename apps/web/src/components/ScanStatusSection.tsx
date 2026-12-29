@@ -13,6 +13,8 @@ type Props = {
   mode: "review" | "color";
   outline: boolean;
   setOutline: (v: boolean) => void;
+  highlightNeedsReview: boolean;
+  setHighlightNeedsReview: (v: boolean) => void;
   imgRef: RefObject<HTMLImageElement | null>;
   canvasRef: RefObject<HTMLCanvasElement | null>;
   onImageClick: (e: React.MouseEvent<HTMLCanvasElement>) => void;
@@ -42,7 +44,7 @@ function hexToRgba(hex: string, alpha: number): string {
 
 export function ScanStatusSection({
   scan, template, onTemplateChange, mode,
-  outline, setOutline, imgRef, canvasRef, onImageClick, onImageLoad,
+  outline, setOutline, highlightNeedsReview, setHighlightNeedsReview, imgRef, canvasRef, onImageClick, onImageLoad,
   selected, selectedNumber, regions, clearSelection, saveRegionNumber,
   finalize,
 }: Props) {
@@ -269,6 +271,7 @@ export function ScanStatusSection({
               <p className="hint">Red-highlighted regions need a number — click one and enter it below. Click any region to highlight all regions with the same number.</p>
               <div className="row" style={{ marginBottom: 10, alignItems: "center" }}>
                 <label style={{ display: "flex", gap: 8, alignItems: "center" }}><input type="checkbox" checked={outline} onChange={e => setOutline(e.target.checked)} /> Show outlines</label>
+                <label style={{ display: "flex", gap: 8, alignItems: "center" }}><input type="checkbox" checked={highlightNeedsReview} onChange={e => setHighlightNeedsReview(e.target.checked)} /> Highlight needs-review</label>
                 <button onClick={clearSelection}>Clear</button>
               </div>
               {!template && <div className="row" style={{ marginBottom: 12 }}>

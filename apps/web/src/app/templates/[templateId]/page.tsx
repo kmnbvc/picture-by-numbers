@@ -63,6 +63,8 @@ function TemplateInner() {
                 mode="color"
                 outline={false}
                 setOutline={() => {}}
+                highlightNeedsReview={false}
+                setHighlightNeedsReview={() => {}}
                 imgRef={imgRef}
                 canvasRef={canvasRef}
                 onImageClick={() => {}}

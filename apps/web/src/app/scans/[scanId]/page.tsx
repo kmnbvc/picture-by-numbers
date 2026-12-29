@@ -21,6 +21,7 @@ function ScanInner() {
   const [selectedNumber, setSelectedNumber] = useState<number | null>(null);
   const [template, setTemplate] = useState<any>(null);
   const [outline, setOutline] = useState(false);
+  const [highlightNeedsReview, setHighlightNeedsReview] = useState(true);
   const [toast, setToast] = useState<ToastState>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -39,15 +40,17 @@ function ScanInner() {
     ctx.restore();
   }
 
-  function drawOverlay(s: Scan, regs: Region[], selectedRasterId: number | null, selNumber: number | null) {
+  function drawOverlay(s: Scan, regs: Region[], selectedRasterId: number | null, selNumber: number | null, highlightReview: boolean) {
     const img = imgRef.current; const canvas = canvasRef.current; if (!img || !canvas || !s) return;
     const w = s.width || img.naturalWidth; const h = s.height || img.naturalHeight;
     canvas.width = w; canvas.height = h;
     const ctx = canvas.getContext("2d")!; ctx.clearRect(0, 0, w, h);
-    const needs = regs.filter((r) => r.needs_review);
-    for (const r of needs) {
-      const isSel = selectedRasterId != null && r.raster_id === selectedRasterId;
-      drawPoly(ctx, r.polygon, isSel ? "rgba(255,140,0,0.22)" : "rgba(220,60,60,0.16)", isSel ? "rgba(255,120,0,0.95)" : "rgba(200,40,40,0.9)", Math.max(2, w / 600));
+    if (highlightReview) {
+      const needs = regs.filter((r) => r.needs_review);
+      for (const r of needs) {
+        const isSel = selectedRasterId != null && r.raster_id === selectedRasterId;
+        drawPoly(ctx, r.polygon, isSel ? "rgba(255,140,0,0.22)" : "rgba(220,60,60,0.16)", isSel ? "rgba(255,120,0,0.95)" : "rgba(200,40,40,0.9)", Math.max(2, w / 600));
+      }
     }
     const same = selNumber == null ? [] : regs.filter((r: Region) => r.number === selNumber);
     for (const r of same) drawPoly(ctx, r.polygon, "rgba(64,156,255,0.18)", "rgba(51,88,212,0.55)", Math.max(2, w / 700));
@@ -58,7 +61,6 @@ function ScanInner() {
       const [cx, cy] = r.centroid || [0, 0]; const label = String(r.number ?? "?");
       ctx.strokeStyle = "rgba(255,255,255,0.95)"; ctx.fillStyle = "#1d2229"; ctx.strokeText(label, cx, cy); ctx.fillText(label, cx, cy);
     }
-    for (const r of needs) { const [cx, cy] = r.centroid || [0, 0]; ctx.strokeStyle = "rgba(255,255,255,0.95)"; ctx.fillStyle = "#b42318"; ctx.strokeText("?", cx, cy); ctx.fillText("?", cx, cy); }
   }
 
   async function loadReviewData(s: Scan) {
@@ -69,7 +71,7 @@ function ScanInner() {
       const lc = document.createElement("canvas"); lc.width = labelImg.naturalWidth; lc.height = labelImg.naturalHeight;
       const lctx = lc.getContext("2d", { willReadFrequently: true })!; lctx.drawImage(labelImg, 0, 0);
       labelRef.current = lctx.getImageData(0, 0, lc.width, lc.height);
-      drawOverlay(s, r.regions || [], selected?.raster_id ?? null, selectedNumber);
+      drawOverlay(s, r.regions || [], selected?.raster_id ?? null, selectedNumber, highlightNeedsReview);
     } else {
       labelRef.current = null;
     }
@@ -121,12 +123,12 @@ function ScanInner() {
       const off = (y * d.width + x) * 4;
       const rasterId = d.data[off] | (d.data[off + 1] << 8) | (d.data[off + 2] << 16);
       const region = regions.find((r) => r.raster_id === rasterId);
-      if (region) { setSelected(region); setSelectedNumber(region.number ?? null); drawOverlay(scan, regions, region.raster_id, region.number ?? null); return; }
+      if (region) { setSelected(region); setSelectedNumber(region.number ?? null); drawOverlay(scan, regions, region.raster_id, region.number ?? null, highlightNeedsReview); return; }
     }
     try {
       const hit = await client.getRegionAt(scan.id, x, y);
-      if (hit.region) { setSelected(hit.region); setSelectedNumber(hit.region.number ?? null); drawOverlay(scan, regions, hit.region.raster_id, hit.region.number ?? null); }
-      else { setSelected(null); setSelectedNumber(null); if (scan) drawOverlay(scan, regions, null, null); }
+      if (hit.region) { setSelected(hit.region); setSelectedNumber(hit.region.number ?? null); drawOverlay(scan, regions, hit.region.raster_id, hit.region.number ?? null, highlightNeedsReview); }
+      else { setSelected(null); setSelectedNumber(null); if (scan) drawOverlay(scan, regions, null, null, highlightNeedsReview); }
     } catch (err: unknown) { if (auth.handleApiError(err, "Failed to inspect region")) return; showToast(errorMessage(err, "Failed to inspect region"), "error"); }
   }
 
@@ -139,7 +141,7 @@ function ScanInner() {
       setSelected(updated); setSelectedNumber(updated.number ?? null);
       const r = await client.getRegions(scan.id); setRegions(r.regions || []);
       const s = await client.getScan(scan.id); setScan(s);
-      drawOverlay(s, r.regions || [], updated.raster_id, updated.number ?? null);
+      drawOverlay(s, r.regions || [], updated.raster_id, updated.number ?? null, highlightNeedsReview);
       showToast("Region " + updated.raster_id + " set to " + label, "ok");
     } catch (err) {
       if (auth.handleApiError(err, "Failed to save region number")) return;
@@ -159,7 +161,7 @@ function ScanInner() {
     }
   }
 
-  useEffect(() => { if (scan && scan.status === "ready") drawOverlay(scan, regions, selected?.raster_id ?? null, selectedNumber); }, [scan, regions, selected, selectedNumber, outline]);
+  useEffect(() => { if (scan && scan.status === "ready") drawOverlay(scan, regions, selected?.raster_id ?? null, selectedNumber, highlightNeedsReview); }, [scan, regions, selected, selectedNumber, outline, highlightNeedsReview]);
 
   const authBlocked = auth.enabled && !auth.authenticated;
   async function onLogin(e?: React.FormEvent): Promise<boolean> { const ok = await auth.login(e); if (ok) { showToast("Logged in.", "ok"); void refreshScan(); } return ok; }
@@ -181,14 +183,16 @@ function ScanInner() {
                 mode="review"
                 outline={outline}
                 setOutline={setOutline}
+                highlightNeedsReview={highlightNeedsReview}
+                setHighlightNeedsReview={setHighlightNeedsReview}
                 imgRef={imgRef}
                 canvasRef={canvasRef}
                 onImageClick={onImageClick}
-                onImageLoad={() => { if (scan) drawOverlay(scan, regions, selected?.raster_id ?? null, selectedNumber); }}
+                onImageLoad={() => { if (scan) drawOverlay(scan, regions, selected?.raster_id ?? null, selectedNumber, highlightNeedsReview); }}
                 selected={selected}
                 selectedNumber={selectedNumber}
                 regions={regions}
-                clearSelection={() => { setSelected(null); setSelectedNumber(null); if (scan) drawOverlay(scan, regions, null, null); }}
+                clearSelection={() => { setSelected(null); setSelectedNumber(null); if (scan) drawOverlay(scan, regions, null, null, highlightNeedsReview); }}
                 saveRegionNumber={() => { void saveRegionNumber(); }}
                 finalize={() => { void finalize(); }}
               />
