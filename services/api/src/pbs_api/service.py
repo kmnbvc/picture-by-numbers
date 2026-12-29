@@ -66,10 +66,14 @@ def _normalize_quad(quad: Any) -> list[list[float]]:
         raise StateError("quad must be a list of 4 [x, y] points")
     out: list[list[float]] = []
     for point in quad:
-        if not isinstance(point, (list, tuple)) or len(point) != 2:
+        if isinstance(point, dict) and "x" in point and "y" in point:
+            raw_x, raw_y = point["x"], point["y"]
+        elif isinstance(point, (list, tuple)) and len(point) == 2:
+            raw_x, raw_y = point[0], point[1]
+        else:
             raise StateError("quad points must be [x, y] pairs")
         try:
-            x, y = float(point[0]), float(point[1])
+            x, y = float(raw_x), float(raw_y)
         except (TypeError, ValueError) as exc:
             raise StateError("quad points must be numeric") from exc
         if not (np.isfinite(x) and np.isfinite(y)):

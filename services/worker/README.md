@@ -53,13 +53,14 @@ Outputs:
 | Module | Role |
 |---|---|
 | `synth.py` | Voronoi region layout, printed numbers, photo degradation, ground truth |
-| `rectify.py` | multi-threshold canvas corner detection, perspective warp, illumination normalization |
-| `segment.py` | Sauvola binarization, line/digit component split, region polygons, RGB-encoded label raster |
-| `recognize.py` | token grouping, 32×32 crop normalization, shape clustering, OCR label assignment |
-| `ocr.py` | pluggable OCR backend (PaddleOCR default; optional RapidOCR for A/B) |
+| `rectify.py` | preview-gutter / full-frame template / validated Canny quad detection, perspective warp, illumination normalization |
+| `segment.py` | dual-threshold Sauvola binarization, topology-aware line/digit split, border-digit recovery, OCR-hint cleanup, region polygons, RGB-encoded label raster |
+| `recognize.py` | geometric 1–2 digit token grouping, 32×32 crop normalization, shape clustering, whole-image / batched-crop / residual-core OCR assignment |
+| `ocr.py` | pluggable OCR backend (PaddleOCR default; optional RapidOCR for A/B) with batched recognizer-only crop OCR and adaptive dense padding |
+| `scan.py` | API-friendly scan runner: auto/manual quad, OCR-before-segment hints, artifact writing and serializable result |
 | `evaluate.py` | geometry, segmentation, token, cluster and region-number metrics |
 | `visualize.py` | annotated overlays for eyeballing failures |
-| `pipeline.py` / `cli.py` | end-to-end runner and command line |
+| `pipeline.py` / `cli.py` | end-to-end runner and command line (passes whole-image OCR detections as segmentation hints) |
 
 ## Findings from the 10-canvas synthetic run
 
@@ -82,40 +83,76 @@ raised auto label coverage from 0.563 to 0.990 while keeping OCR cluster accurac
 1.000. It took ~407 s for 10 canvases versus ~161 s for RapidOCR, so latency remains
 the main tuning target.
 
-Key takeaways:
+Key takeaways (M0 baseline):
 
 1. **Whole-image OCR is the workhorse.** Running OCR once on the rectified canvas
    and matching detections to token boxes gave 100% correct labels on every token
-   it labelled. OCR on isolated 32×32 crops was unreliable.
+   it labelled. OCR on isolated 32×32 crops was unreliable; the current pipeline
+   instead runs recognizer-only OCR on original-grayscale label crops in batches.
 2. **Shape clustering is diagnostic only.** Pure shape clusters had 0.66 purity on
-   two-digit numbers (e.g. 11/12/13 merged), so labels must not be propagated from
-   a cluster majority. Unread tokens are left for human review instead.
-3. **Coverage, not accuracy, is the current bottleneck.** Only ~56% of tokens were
-   auto-labelled; the review UI in M1 must handle the rest. The product assumption
-   ("confirm ≤24 clusters") still holds, but the interaction should be framed as
-   "confirm the suggested numbers, fix the blanks".
-4. **Segmentation is solid on clean line art.** 88/88 regions with 0.91 mean IoU;
-   min-area filtering and component classification need no further spike work.
+   two-digit numbers (e.g. 11/12/13 merged), so labels are not propagated from a
+   cluster majority. Unread tokens are left for human review instead.
+3. **Coverage was the M0 bottleneck.** Only ~56% of synthetic tokens were
+   auto-labelled at M0. The API pipeline now adds unmatched high-confidence
+   whole-image detections, batched crop OCR, and residual dark-core label recovery;
+   difficult or dense templates still route ambiguous tokens to review.
+4. **Real templates required more than clean-line segmentation.** Faint/thin
+   outlines, labels touching the frame, glyph counters, and dense low-resolution
+   glyphs needed dual-threshold Sauvola, topology-aware label-hint cleanup, border
+   digit recovery, adaptive glyph-size filtering, and dense crop preprocessing.
+
+### Post-M0 real-template hardening
+
+- **Quads:** preview-gutter crop (canvas left of a legend), border-to-border
+  full-frame template, validated multi-threshold Canny photo quad, and flat-template
+  full-frame fallback. A manual 4-corner quad is honored directly by `run_scan`.
+- **Segmentation:** dual Sauvola masks (weak/strong), topology-based component
+  classification, border-band digit recovery, median glyph-size filtering, and
+  OCR-hinted glyph-core erase + re-segment only when the erase does not merge
+  significant regions. Minimum region area is 24 px (minimum dimension 5 px); the
+  synthetic benchmark keeps its own 2500 px filter for ground-truth matching.
+- **Recognition:** whole-image OCR detections drive segmentation hints and token
+  matching; unmatched high-confidence boxes recover missed labels; unread tokens
+  use batched crop OCR (tight 1–2 px padding + Lanczos for dense glyphs whose batch
+  median height is ≤12 px, otherwise 4 px padding + cubic resampling); residual
+  dark-core candidates are paired/grouped, OCR'd in batches at high confidence, and
+  deduped per region.
+- **Provenance and review:** tokens record `label_source` (`image_ocr`, `crop_ocr`,
+  or `core_ocr`); unread tokens stay unlabelled (`cluster = -1` in the worker, and
+  grouped into the API's `0` review cluster).
+- **Real-template previews:** validated on cached sample templates (girl with a
+  pearl, impression sunrise, starry night, 101288172) covering dense low-resolution
+  labels and border-touching regions; most residual-core labels were visually
+  valid, with a few suspicious reads intentionally left for human review rather
+  than tightening thresholds without ground truth.
+
+The API worker records `quality.quad_source` (`"manual"` when a quad was supplied,
+otherwise `"auto"`) alongside rectification blur/glare/coverage metrics.
 
 ## Limitations
 
-- Canvases are synthetic and rendered with the same PIL/font pipeline. Real kits
-  (different fonts, ink, canvas texture, glare, wrinkles, partially painted areas)
-  are not covered — this spike answers "is the approach viable?", not "is it done?".
+- The 10-canvas synthetic benchmark is still the only dataset with ground truth.
+  Real-template hardening was validated on a small set of preview images, not a
+  labeled 30-photo golden set; different fonts, ink, glare, and wrinkles can still
+  produce missed or misread labels.
 - M0 originally ran on Python 3.14, where PaddleOCR wheels were unavailable, so
   `rapidocr_onnxruntime` was used behind the same `DigitOCR` interface. The worker
   now pins Python 3.12 and uses PaddleOCR with the ONNX Runtime engine; the
   `paddle_static` engine is avoided because PaddlePaddle wheels require AVX support
   this host does not have. RapidOCR remains available via the `ab` extra.
-- Token grouping uses a fixed DBSCAN epsilon tuned for the synthetic font size.
-- `--quad-mode gt` exists only for diagnosis; the reported run uses detected quads.
+- Geometric 1–2 digit token grouping assumes labels of roughly uniform height;
+  very dense or irregular labels may need region/token review.
+- PaddleOCR whole-image plus batched crop recognition is CPU-heavy; full-suite
+  real-template runs are slow and should not be launched concurrently on small hosts.
+- `--quad-mode gt` exists only for diagnosis; the reported M0 run uses detected quads.
 
 ## Implemented API flow
 
 The M1/M2 slice is implemented in `services/api/README.md`: `run_scan` (this
 package's API-friendly pipeline entry point) runs behind a FastAPI job queue,
 with cluster/token/region review, random color assignment on finalize, template
-creation and persistent coloring fills.
+creation and persistent coloring fills. Uploads may include an optional manual
+quad; otherwise auto-detection runs.
 
 Remaining validation work:
 

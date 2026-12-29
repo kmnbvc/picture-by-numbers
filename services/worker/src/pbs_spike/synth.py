@@ -23,7 +23,7 @@ from .config import (
     CANONICAL_W,
     DEFAULT_COLORS,
     DEFAULT_GRID,
-    MIN_REGION_AREA,
+    SYNTH_MIN_REGION_AREA,
 )
 
 
@@ -122,7 +122,7 @@ def generate_regions(
             if clipped.is_empty or clipped.geom_type != "Polygon":
                 continue
             poly = np.asarray(clipped.exterior.coords[:-1], dtype=np.float32)
-            if num_regions is None and abs(float(Polygon(poly).area)) <= MIN_REGION_AREA:
+            if num_regions is None and abs(float(Polygon(poly).area)) <= SYNTH_MIN_REGION_AREA:
                 continue
             if len(poly) >= 3 and abs(float(Polygon(poly).area)) > 0:
                 polys.append(poly)

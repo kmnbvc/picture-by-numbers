@@ -159,7 +159,7 @@ need_cmd npm
 NODE_VER="$(node -v | sed 's/^v//')"
 NODE_MAJOR="${NODE_VER%%.*}"
 if [[ "${NODE_MAJOR:-0}" -lt 20 ]]; then
-  err "Node.js $NODE_VER detected, but Node 20+ is required (Next.js 15)."
+  err "Node.js $NODE_VER detected, but Node 20+ is required (Next.js 16)."
   exit 1
 fi
 

@@ -81,8 +81,8 @@ var/storage/templates/<id>/label.png, outline.png, export.png
 | `GET` | `/v1/palettes` | Fixed acrylic presets (legacy) |
 | `POST` | `/v1/projects` | Create a project |
 | `GET` | `/v1/projects/{id}` | Project and its scans |
-| `POST` | `/v1/projects/{id}/scans` | Multipart upload → `202` with a queued scan |
-| `GET` | `/v1/scans/{id}` | Status, quality, region/review counts |
+| `POST` | `/v1/projects/{id}/scans` | Multipart upload (optional `quad` JSON query or form field) → `202` with a queued scan |
+| `GET` | `/v1/scans/{id}` | Status, advisory quality (`quad_source`), region/review counts |
 | `GET` | `/v1/scans/{id}/rectified.png` | Rectified canvas |
 | `GET` | `/v1/scans/{id}/clusters` | Suggested numbers + review bucket |
 | `PATCH` | `/v1/scans/{id}/clusters/{cid}` | `{label}` — label every token in the group |
@@ -102,6 +102,14 @@ Interactive OpenAPI docs are at `/docs`.
 
 ### Conventions
 
+- **Upload quality is advisory.** The web client checks resolution, blur, and glare
+  before upload and warns on low quality, but never blocks upload; the worker records
+  rectification/quality metrics on the scan.
+- **Manual quad override.** `POST /v1/projects/{id}/scans` accepts an optional `quad`
+  JSON array of four `[x, y]` (or `{x, y}`) source-image points, in either the query
+  string (`?quad=<json>`, takes precedence) or multipart form field `quad`. The worker
+  skips auto-detection, warps from those corners, and records
+  `quality.quad_source = "manual"` (`"auto"` otherwise).
 - A **cluster id equals its current number**; `0` is the “needs review” bucket
   of tokens without a label. Applying a number to a cluster updates all of its
   tokens, then region numbers are recomputed by majority vote per region.
@@ -136,7 +144,9 @@ not download OCR models.
 
 ## Limitations
 
-- The Next.js UI is the primary client; the old bundled static review UI was retired.
 - Fills are persisted by the M2 endpoints documented above; the interactive coloring UI lives in `apps/web`.
-- Token crops are 32×32 normalized images upscaled for display; review ergonomics
-  can still be improved on real scans.
+- Token crops are 32×32 normalized images upscaled for display. The scan review canvas
+  supports 50%–400% zoom and manual quad adjustment, but ambiguous labels from dense
+  or low-resolution templates still need manual review.
+- Whole-image plus batched crop OCR is CPU-heavy; avoid running concurrent scans on
+  small hosts.

@@ -11,7 +11,7 @@ import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from psycopg import Error as PsycopgError
@@ -327,7 +327,10 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
 
     @app.post("/v1/projects/{project_id}/scans", status_code=202, dependencies=auth)
     async def upload_scan(
-        project_id: int, request: Request, file: UploadFile = File(...)
+        project_id: int,
+        request: Request,
+        file: UploadFile = File(...),
+        quad_form: str | None = Form(None, alias="quad"),
     ) -> dict:
         suffix = Path(file.filename or "").suffix.lower()
         if suffix not in ALLOWED_SUFFIXES:
@@ -350,7 +353,7 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
             raise HTTPException(status_code=422, detail="empty upload")
 
         quad = None
-        quad_raw = (request.query_params.get("quad") or "").strip()
+        quad_raw = (request.query_params.get("quad") or quad_form or "").strip()
         if quad_raw:
             try:
                 quad = json.loads(quad_raw)

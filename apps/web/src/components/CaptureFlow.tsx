@@ -153,7 +153,9 @@ export function CaptureFlow({ mode }: { mode: "new-project" | "existing-project"
     setUploading(true);
     try {
       const projectId = existingMode ? requestedProjectId! : (await client.createProject(title)).id;
-      const quad = (showQuadEditor && quadPoints && quadPoints.length === 4) ? quadPoints.map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) })) : undefined;
+      const quad = (showQuadEditor && quadPoints && quadPoints.length === 4)
+        ? quadPoints.map((p): [number, number] => [Math.round(p.x), Math.round(p.y)])
+        : undefined;
       const s = await client.createScan(projectId, file, quad);
       router.push("/scans/" + s.id);
     } catch (e: unknown) {

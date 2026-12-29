@@ -20,20 +20,101 @@ DEFAULT_GRID = (8, 11)
 DEFAULT_SEED = 42
 
 # Segmentation defaults.
+# Sauvola K is intentionally small: faint, thin outline strokes in printed and
+# downscaled templates have little local contrast and are missed at larger K.
 SAUVOLA_WINDOW = 31
-SAUVOLA_K = 0.15
-MIN_REGION_AREA = 2500
-DIGIT_MIN_AREA = 20
-DIGIT_MAX_AREA = 1800
-DIGIT_MIN_H = 10
-DIGIT_MAX_H = 70
-DIGIT_MIN_W = 6
-DIGIT_MAX_W = 70
+SAUVOLA_K = 0.05
+SAUVOLA_STRONG_K = 0.15
+MIN_REGION_AREA = 24
+MIN_REGION_DIM = 5
+DIGIT_MIN_AREA = 6
+DIGIT_MAX_AREA = 2500
+DIGIT_MIN_H = 3
+DIGIT_MAX_H = 80
+DIGIT_MIN_W = 2
+DIGIT_MAX_W = 90
+DIGIT_MIN_EXTENT = 0.12
+DIGIT_MIN_ASPECT = 0.1
+DIGIT_MAX_ASPECT = 8.0
+DIGIT_MIN_STRONG_FRAC = 0.1
+# Printed labels share roughly the same type size across a template. Candidates
+# far outside the median glyph size are outline loops/islands, not digits.
+DIGIT_MAX_HEIGHT_MEDIAN_RATIO = 2.6
+DIGIT_MAX_WIDTH_MEDIAN_RATIO = 3.0
+# Labels on the canvas edge can touch the outer frame line in the permissive
+# weak mask. Re-classify with the border cleared to split them off the frame.
+BORDER_CLEAR_RATIO = 0.006
+BORDER_CLEAR_MIN = 5
+BORDER_CLEAR_DILATE = 3
+# Enclosed free components up to this fraction of a candidate's bounding box
+# are glyph counters (the holes in 0/6/8/9), not separate paint regions.
+GLYPH_HOLE_MAX_FRAC = 0.35
+POLYGON_APPROX_EPS = 0.0025
 OUTLINE_MIN_LENGTH = 60
 TOKEN_EPS = 30
+TOKEN_MAX_DIGITS = 2
+TOKEN_MAX_GAP_RATIO = 0.65
+TOKEN_MAX_DY_RATIO = 0.6
+
+# The synthetic generator drops Voronoi slivers below this area (legacy
+# dataset contract; independent from the smaller segmentation threshold).
+SYNTH_MIN_REGION_AREA = 2500
 
 # Digit crop normalization.
 CROP_SIZE = 32
 CROP_PAD = 3
 
 OCR_UPSCALE = 4
+
+# Batched label-crop recognition. The recognizer expects ~48px-high text
+# lines; labels are cropped straight from the rectified grayscale image and
+# padded to a common fixed width so one batch maps to one recognizer call.
+OCR_CROP_HEIGHT = 48
+OCR_CROP_WIDTH = 64
+OCR_CROP_PAD = 4
+OCR_CROP_BATCH = 32
+OCR_CROP_MIN_CONFIDENCE = 0.6
+# Dense low-resolution templates can have ~6-10 px glyphs. A 4px pad then
+# makes the crop mostly blank margin and shrinks the glyph below the OCR
+# recognizer's sweet spot, so switch to tight padding + Lanczos upscaling when
+# the batch's median glyph height is tiny.
+OCR_CROP_DENSE_MEDIAN_HEIGHT = 12
+OCR_CROP_DENSE_PAD = 1
+OCR_CROP_DENSE_MAX_PAD = 2
+OCR_HINT_MIN_SCORE = 0.6
+
+# OCR hint boxes let segmentation remove label glyphs that touched an outline
+# in the permissive Sauvola mask. Only glyphs that have no extracted digit
+# component are considered, and only when removing them does not merge two
+# distinct paint regions.
+DARK_CORE_BG_FRAC = 0.58
+LABEL_HINT_DETACH_DILATE = 2
+LABEL_HINT_MIN_COMPONENT_AREA = 3
+LABEL_HINT_MAX_COMPONENT_AREA = 2500
+LABEL_HINT_BOX_PAD = 2
+LABEL_HINT_TOPOLOGY_PAD = 16
+LABEL_HINT_MERGE_MIN_AREA = 500
+
+# Residual dark-core label recovery for numbers that never became isolated
+# digit components. Candidate components are grouped into 1-2 glyph boxes and
+# read with batched recognition-only OCR; confidence and region deduping reject
+# outline fragments.
+CORE_CANDIDATE_MIN_AREA = 3
+CORE_CANDIDATE_MAX_AREA = 1500
+CORE_CANDIDATE_MIN_H_RATIO = 0.3
+CORE_CANDIDATE_MAX_H_RATIO = 1.8
+CORE_CANDIDATE_MIN_W = 2
+CORE_CANDIDATE_MAX_W_RATIO = 2.5
+CORE_CANDIDATE_MAX_ASPECT = 2.5
+CORE_CANDIDATE_MAX_TALL_ASPECT = 7.0
+CORE_CANDIDATE_INK_BG_FRAC = 0.45
+CORE_CANDIDATE_MIN_INK_PIXELS = 3
+CORE_TOKEN_MIN_H_RATIO = 0.3
+CORE_TOKEN_MAX_H_RATIO = 2.0
+CORE_TOKEN_MAX_W_RATIO = 2.6
+CORE_TOKEN_MAX_GAP_RATIO = 0.7
+CORE_TOKEN_MAX_DY_RATIO = 0.6
+CORE_TOKEN_MIN_Y_OVERLAP = 0.45
+CORE_PARTNER_MAX_GAP_RATIO = 0.45
+CORE_PARTNER_MAX_DY_RATIO = 0.4
+CORE_CANDIDATE_MIN_CONFIDENCE = 0.7

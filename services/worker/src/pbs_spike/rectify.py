@@ -15,22 +15,128 @@ def _gray(image: np.ndarray) -> np.ndarray:
     return image
 
 
+def _ink_mask(gray: np.ndarray, threshold: int = 20) -> np.ndarray:
+    """Detect thin dark line art locally, independent of lighting gradients."""
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 15))
+    return cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, kernel) > threshold
+
+
+def _column_runs(mask: np.ndarray) -> list[tuple[int, int]]:
+    runs: list[tuple[int, int]] = []
+    start: int | None = None
+    for idx, value in enumerate(mask):
+        if value and start is None:
+            start = idx
+        elif not value and start is not None:
+            runs.append((start, idx))
+            start = None
+    if start is not None:
+        runs.append((start, len(mask)))
+    return runs
+
+
+def _find_preview_crop_quad(gray: np.ndarray) -> np.ndarray | None:
+    """Crop product previews that put the canvas left of a blank gutter/legend."""
+    h, w = gray.shape
+    ink = _ink_mask(gray)
+    if not ink.any():
+        return None
+    runs = _column_runs(ink.any(axis=0))
+    if len(runs) < 2:
+        return None
+    min_gap = max(6, int(round(0.005 * w)))
+    min_right_ink = max(3, int(round(0.01 * w)))
+    for idx in range(len(runs) - 1):
+        left_start, left_end = runs[idx]
+        right_start, right_end = runs[idx + 1]
+        gap = right_start - left_end
+        if left_start > 0.05 * w:
+            continue
+        if left_end < 0.60 * w or left_end - left_start < 0.50 * w:
+            continue
+        if gap < min_gap:
+            continue
+        if right_start < 0.60 * w or w - right_start > 0.35 * w:
+            continue
+        if int(ink[:, right_start:].any(axis=0).sum()) < min_right_ink:
+            continue
+        # Right-hand side is the narrow legend; the left canvas ends at left_end.
+        return np.array(
+            [
+                [0, 0],
+                [left_end - 1, 0],
+                [left_end - 1, h - 1],
+                [0, h - 1],
+            ],
+            dtype=np.float32,
+        )
+    return None
+
+
+def _find_full_frame_template_quad(gray: np.ndarray) -> np.ndarray | None:
+    """Return the frame quad for border-to-border digital templates."""
+    h, w = gray.shape
+    ink = _ink_mask(gray)
+    if not ink.any():
+        return None
+    ink_frac = float(ink.mean())
+    if ink_frac < 0.002 or ink_frac > 0.5:
+        return None
+    ys, xs = np.where(ink)
+    tol = max(2.0, 0.01 * min(h, w))
+    margins = (
+        float(xs.min()),
+        float(ys.min()),
+        float(w - 1 - xs.max()),
+        float(h - 1 - ys.max()),
+    )
+    if max(margins) > tol:
+        return None
+    return np.array(
+        [[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]], dtype=np.float32
+    )
+
+
 def detect_canvas_quad(photo: np.ndarray, min_area_frac: float = 0.04) -> np.ndarray | None:
-    """Find the outer canvas quad in a phone photo. Returns TL, TR, BR, BL."""
+    """Find the outer canvas quad in a photo or digital template.
+
+    Product previews with a narrow legend on the right are cropped at their
+    blank vertical gutter. Border-to-border templates use the full frame.
+    Camera photos use validated edge contours so an inner outline loop can no
+    longer be mistaken for the canvas boundary. Returns TL, TR, BR, BL.
+    """
+    full_gray = _gray(photo)
+    preview = _find_preview_crop_quad(full_gray)
+    if preview is not None:
+        return preview
+    template = _find_full_frame_template_quad(full_gray)
+    if template is not None:
+        return template
+
     h, w = photo.shape[:2]
     scale = min(1.0, 1000.0 / max(h, w))
     small = cv2.resize(photo, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-    gray = _gray(small)
-    gray = cv2.GaussianBlur(gray, (5, 5), 0)
-    min_area = min_area_frac * small.shape[0] * small.shape[1]
+    small_gray = _gray(small)
+    blur = cv2.GaussianBlur(small_gray, (5, 5), 0)
+    ink_small = _ink_mask(small_gray)
+    ink_pixels = int(ink_small.sum())
+    if ink_pixels:
+        ys, xs = np.where(ink_small)
+        ink_bbox_area = float((xs.max() - xs.min() + 1) * (ys.max() - ys.min() + 1))
+    else:
+        ink_bbox_area = 0.0
+    sh, sw = blur.shape
+    min_area = min_area_frac * sh * sw
     best: tuple[float, np.ndarray] | None = None
 
     # Lighting varies between photos; try several edge thresholds and keep the
     # largest valid quad from whichever one succeeds.
     for low, high in [(40, 120), (20, 80), (60, 160), (10, 50)]:
-        edges = cv2.Canny(gray, low, high)
-        edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
-        contours, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        edges = cv2.Canny(blur, low, high)
+        closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+        contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        edge_mask = edges > 0
+        edge_total = int(edge_mask.sum())
         for contour in contours:
             area = abs(cv2.contourArea(contour))
             if area < min_area:
@@ -39,17 +145,51 @@ def detect_canvas_quad(photo: np.ndarray, min_area_frac: float = 0.04) -> np.nda
             approx = cv2.approxPolyDP(contour, 0.02 * peri, True)
             if len(approx) != 4 or not cv2.isContourConvex(approx):
                 continue
-            if best is None or area > best[0]:
-                best = (area, approx.reshape(4, 2).astype(np.float32))
-        if best is not None:
-            break
+            quad = order_points(approx.reshape(4, 2).astype(np.float32))
+            quad_area_px = abs(float(cv2.contourArea(quad)))
+            if quad_area_px < min_area:
+                continue
+            if best is not None and quad_area_px <= best[0]:
+                continue
 
-    if best is None:
-        return None
-    quad = order_points(best[1])
-    if scale < 1.0:
-        quad = quad / scale
-    return quad.astype(np.float32)
+            fill = np.zeros((sh, sw), dtype=np.uint8)
+            cv2.fillConvexPoly(fill, np.round(quad).astype(np.int32), 1)
+            inside = fill > 0
+            edge_containment = (
+                float((edge_mask & inside).sum()) / edge_total if edge_total else 0.0
+            )
+            if edge_containment < 0.80:
+                continue
+            ink_containment = (
+                float((ink_small & inside).sum()) / ink_pixels if ink_pixels else 0.0
+            )
+            if ink_containment < 0.80:
+                continue
+            if ink_bbox_area and quad_area_px < 0.5 * ink_bbox_area:
+                continue
+            best = (quad_area_px, quad)
+
+    if best is not None:
+        quad = best[1]
+        if scale < 1.0:
+            quad = quad / scale
+        quad = quad.copy()
+        quad[:, 0] = np.clip(quad[:, 0], 0, w - 1)
+        quad[:, 1] = np.clip(quad[:, 1], 0, h - 1)
+        return quad.astype(np.float32)
+
+    # Fallback for a flat digital template with a small white margin around the
+    # artwork: no perspective correction is needed, use the full frame.
+    if float((full_gray > 245).mean()) >= 0.75 and ink_small.any():
+        ys, xs = np.where(ink_small)
+        ink_bbox_fraction = (
+            float((xs.max() - xs.min() + 1) * (ys.max() - ys.min() + 1)) / (sh * sw)
+        )
+        if ink_bbox_fraction >= 0.80:
+            return np.array(
+                [[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]], dtype=np.float32
+            )
+    return None
 
 
 def normalize_illumination(image: np.ndarray) -> np.ndarray:

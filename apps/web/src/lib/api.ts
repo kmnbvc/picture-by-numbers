@@ -101,11 +101,11 @@ export const client = {
   createProject: (title: string) => request<Project>("/v1/projects", { method: "POST", ...jsonBody({ title }) }),
   getProject: (projectId: number) => request<ProjectDetail>(`/v1/projects/${projectId}`),
   getScan: (scanId: number) => request<Scan>(`/v1/scans/${scanId}`),
-  createScan: async (projectId: number, file: File, quad?: { x: number; y: number }[]) => {
+  createScan: async (projectId: number, file: File, quad?: [number, number][]) => {
     const form = new FormData();
     form.append("file", file);
-    if (quad) form.append("quad", JSON.stringify(quad));
-    return request<Scan>(`/v1/projects/${projectId}/scans`, { method: "POST", body: form });
+    const query = quad ? `?quad=${encodeURIComponent(JSON.stringify(quad))}` : "";
+    return request<Scan>(`/v1/projects/${projectId}/scans${query}`, { method: "POST", body: form });
   },
   getClusters: (scanId: number) => request<ClustersResponse>(`/v1/scans/${scanId}/clusters`),
   getTokens: (scanId: number) => request<TokensResponse>(`/v1/scans/${scanId}/tokens`),

@@ -32,6 +32,22 @@ def test_run_scan_writes_serializable_artifacts(tmp_path: Path):
     assert ids == {r["raster_id"] for r in result["regions"]}
 
 
+def test_run_scan_reads_transparent_png(tmp_path: Path):
+    height, width = 300, 240
+    rgba = np.zeros((height, width, 4), dtype=np.uint8)
+    for x in range(0, width, 60):
+        cv2.line(rgba, (min(x, width - 1), 0), (min(x, width - 1), height - 1), (30, 30, 30, 255), 1)
+    for y in range(0, height, 60):
+        cv2.line(rgba, (0, min(y, height - 1)), (width - 1, min(y, height - 1)), (30, 30, 30, 255), 1)
+    source = tmp_path / "transparent.png"
+    cv2.imwrite(str(source), rgba)
+
+    result = run_scan(source, tmp_path / "scan", NoOCR())
+    assert result["quality"]["quad_detected"] is True
+    assert result["quad"][1][0] == width - 1
+    assert len(result["regions"]) > 0
+
+
 def test_run_scan_rejects_unreadable_source(tmp_path: Path):
     try:
         run_scan(tmp_path / "missing.jpg", tmp_path / "scan", NoOCR())

@@ -29,6 +29,10 @@ type FillMap = Record<number, string>;
 type ProgressEntry = { number: number; color_hex: string | null; total: number; filled: number; remaining: number; done: boolean };
 type Progress = { total_regions: number; filled_regions: number; remaining_regions: number; percent: number; by_number: ProgressEntry[] };
 
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 4;
+const ZOOM_STEP = 0.25;
+
 function hexToRgba(hex: string, alpha: number): string {
   const match = /^#?([0-9a-f]{6})$/i.exec(hex || "");
   if (!match) return `rgba(204,204,204,${alpha})`;
@@ -50,6 +54,23 @@ export function ScanStatusSection({
   const colorLabelRef = useRef<ImageData | null>(null);
   const regionByRasterRef = useRef<Map<number, TemplateRegion>>(new Map());
   const regionNumberRef = useRef<HTMLInputElement>(null);
+  const stageWrapRef = useRef<HTMLDivElement>(null);
+  const [zoom, setZoom] = useState(1);
+
+  function applyZoom(next: number) {
+    const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(next * 100) / 100));
+    const wrap = stageWrapRef.current;
+    if (!wrap) { setZoom(clamped); return; }
+    const cx = (wrap.scrollLeft + wrap.clientWidth / 2) / Math.max(wrap.scrollWidth, 1);
+    const cy = (wrap.scrollTop + wrap.clientHeight / 2) / Math.max(wrap.scrollHeight, 1);
+    setZoom(clamped);
+    requestAnimationFrame(() => {
+      const el = stageWrapRef.current;
+      if (!el) return;
+      el.scrollLeft = Math.max(0, cx * el.scrollWidth - el.clientWidth / 2);
+      el.scrollTop = Math.max(0, cy * el.scrollHeight - el.clientHeight / 2);
+    });
+  }
 
   const templateRegions = useMemo(() => (template?.regions || []) as TemplateRegion[], [template?.regions]);
   const serverFills = useMemo<FillMap>(() => {
@@ -220,16 +241,25 @@ export function ScanStatusSection({
 
       {ready && scan.urls && (
         <div className="viewer">
-          <div className="viewer-stage-wrap">
-            <div className="viewer-stage">
-              <img
-                ref={imgRef}
-                className="viewer-image"
-                src={`${API}${mode === "color" && template ? template.urls.outline : (outline ? scan.urls.outline : scan.urls.rectified)}`}
-                alt={mode === "color" ? "Template outline" : "Rectified canvas"}
-                onLoad={() => { if (mode === "color") { void ensureLabelData().then(() => drawColorOverlay()); } else { onImageLoad(); } }}
-              />
-              <canvas ref={canvasRef} className="viewer-overlay" onClick={(e) => { if (mode === "color") void selectColorRegion(e); else onImageClick(e); }} />
+          <div className="viewer-canvas">
+            {mode !== "color" && (
+              <div className="viewer-zoom" role="group" aria-label="Canvas zoom controls">
+                <button type="button" onClick={() => applyZoom(zoom - ZOOM_STEP)} disabled={zoom <= MIN_ZOOM} aria-label="Zoom out" title="Zoom out">−</button>
+                <button type="button" className="zoom-value" onClick={() => applyZoom(1)} aria-label="Reset zoom to 100%" title="Reset zoom">{Math.round(zoom * 100)}%</button>
+                <button type="button" onClick={() => applyZoom(zoom + ZOOM_STEP)} disabled={zoom >= MAX_ZOOM} aria-label="Zoom in" title="Zoom in">+</button>
+              </div>
+            )}
+            <div className="viewer-stage-wrap" ref={stageWrapRef}>
+              <div className="viewer-stage" style={{ width: `${zoom * 100}%` }}>
+                <img
+                  ref={imgRef}
+                  className="viewer-image"
+                  src={`${API}${mode === "color" && template ? template.urls.outline : (outline ? scan.urls.outline : scan.urls.rectified)}`}
+                  alt={mode === "color" ? "Template outline" : "Rectified canvas"}
+                  onLoad={() => { if (mode === "color") { void ensureLabelData().then(() => drawColorOverlay()); } else { onImageLoad(); } }}
+                />
+                <canvas ref={canvasRef} className="viewer-overlay" onClick={(e) => { if (mode === "color") void selectColorRegion(e); else onImageClick(e); }} />
+              </div>
             </div>
           </div>
 

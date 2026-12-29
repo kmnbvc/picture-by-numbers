@@ -40,3 +40,26 @@ def test_paddle_parse_reads_paddleocr_payload():
 
 def test_build_ocr_none_backend():
     assert isinstance(build_ocr("none"), NoOCR)
+
+
+def test_paddle_dense_batch_detection_and_padding():
+    assert PaddleDigitOCR._is_dense_batch([[0, 0, 6, 10], [0, 0, 5, 12]]) is True
+    assert PaddleDigitOCR._is_dense_batch([[0, 0, 6, 10], [0, 0, 8, 18]]) is False
+    assert PaddleDigitOCR._is_dense_batch([]) is False
+
+    assert PaddleDigitOCR._dense_pad([0, 0, 5, 8]) == 1
+    assert PaddleDigitOCR._dense_pad([0, 0, 5, 10]) == 2
+    assert PaddleDigitOCR._dense_pad([0, 0, 5, 40]) == 2
+
+
+def test_paddle_prepare_crop_dense_uses_tight_padding():
+    gray = np.full((40, 40), 255, dtype=np.uint8)
+    gray[10:20, 4] = 0
+
+    tight = PaddleDigitOCR._prepare_crop(gray, [8, 10, 16, 20], pad=1, dense=True)
+    loose = PaddleDigitOCR._prepare_crop(gray, [8, 10, 16, 20], pad=4, dense=False)
+
+    assert tight.shape == (48, 40)
+    assert loose.shape[0] == 48
+    assert int(tight.min()) == 255
+    assert int(loose.min()) < 128

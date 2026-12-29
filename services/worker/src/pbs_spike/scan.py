@@ -21,6 +21,7 @@ from .config import (
     CANONICAL_H,
     CANONICAL_W,
     MAX_NUMBERS,
+    OCR_HINT_MIN_SCORE,
 )
 from .ocr import DigitOCR
 from .rectify import detect_canvas_quad, rectify
@@ -31,6 +32,31 @@ from .geometry import order_points
 
 class ScanError(ValueError):
     """The uploaded photo cannot be processed."""
+
+
+def _read_gray_image(path: Path) -> np.ndarray | None:
+    """Read a photo/template as grayscale, compositing transparency on white."""
+    raw = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+    if raw is None:
+        return None
+    if raw.dtype != np.uint8:
+        raw = cv2.normalize(raw, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+    if raw.ndim == 2:
+        return raw
+    channels = raw.shape[2]
+    if channels == 4:
+        alpha = raw[:, :, 3].astype(np.float32) / 255.0
+        bgr = raw[:, :, :3].astype(np.float32)
+        composite = bgr * alpha[:, :, None] + 255.0 * (1.0 - alpha[:, :, None])
+        raw = composite.astype(np.uint8)
+        channels = 3
+    if channels == 1:
+        return raw[:, :, 0]
+    if channels == 2:
+        alpha = raw[:, :, 1].astype(np.float32) / 255.0
+        gray = raw[:, :, 0].astype(np.float32) * alpha + 255.0 * (1.0 - alpha)
+        return gray.astype(np.uint8)
+    return cv2.cvtColor(raw, cv2.COLOR_BGR2GRAY)
 
 
 def _canonical_size(quad: np.ndarray) -> tuple[int, int]:
@@ -81,7 +107,7 @@ def run_scan(
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    photo = cv2.imread(str(source), cv2.IMREAD_GRAYSCALE)
+    photo = _read_gray_image(source)
     if photo is None:
         raise ScanError(f"cannot read image: {source.name}")
 
@@ -98,8 +124,20 @@ def run_scan(
     quality = dict(rect["quality"])
     quality["quad_detected"] = True
     quality["quad_source"] = "manual" if requested_quad else "auto"
-    segmentation = segment(rect["image"])
-    recognition = recognize(rect["image"], segmentation, num_colors=num_colors, ocr=ocr)
+    detections = ocr.suggest_image(rect["image"])
+    hint_boxes = [
+        det["bbox"]
+        for det in detections
+        if float(det.get("score", 0.0)) >= OCR_HINT_MIN_SCORE
+    ]
+    segmentation = segment(rect["image"], label_boxes=hint_boxes)
+    recognition = recognize(
+        rect["image"],
+        segmentation,
+        num_colors=num_colors,
+        ocr=ocr,
+        detections=detections,
+    )
 
     cv2.imwrite(str(out_dir / "rectified.png"), rect["image"])
 

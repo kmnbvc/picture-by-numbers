@@ -102,8 +102,15 @@ def test_full_scan_to_template_flow(client: TestClient):
     assert {r["number"] for r in regions["regions"]} == {1}
     assert regions["numbers"] == [{"number": 1, "count": 20}]
 
-    # A hand correction is preserved when tokens are relabelled again.
+    # Make sure a manual region number exists even when tokens cover every
+    # region; only hand corrections survive the token relabel below.
     first_region = regions["regions"][0]
+    manual_region = regions["regions"][1]
+    assert client.patch(
+        f"/v1/scans/{scan['id']}/regions/{manual_region['id']}", json={"label": 1}
+    ).status_code == 200
+
+    # A hand correction is preserved when tokens are relabelled again.
     patched = client.patch(
         f"/v1/scans/{scan['id']}/regions/{first_region['id']}", json={"label": 2}
     )
@@ -396,6 +403,31 @@ def test_upload_scan_accepts_manual_quad(client: TestClient):
     assert ready["status"] == "ready"
     assert ready["quality"]["quad_source"] == "manual"
     assert ready["quad"] == [[10.0, 10.0], [630.0, 10.0], [630.0, 470.0], [10.0, 470.0]]
+
+
+def test_upload_scan_accepts_manual_quad_form_field(client: TestClient):
+    project = client.post("/v1/projects", json={"title": "quad-form"}).json()
+    # Older browser clients sent corner objects ({x, y}); keep accepting them.
+    quad = [
+        {"x": 15, "y": 20},
+        {"x": 620, "y": 25},
+        {"x": 615, "y": 460},
+        {"x": 20, "y": 455},
+    ]
+    response = client.post(
+        f"/v1/projects/{project['id']}/scans",
+        data={"quad": json.dumps(quad)},
+        files={"file": ("canvas.jpg", _canvas_bytes(), "image/jpeg")},
+    )
+    assert response.status_code == 202, response.text
+    scan = response.json()
+    assert scan["requested_quad"] == [[15.0, 20.0], [620.0, 25.0], [615.0, 460.0], [20.0, 455.0]]
+
+    assert drain_queue(client) == 1
+    ready = client.get(f"/v1/scans/{scan['id']}").json()
+    assert ready["status"] == "ready"
+    assert ready["quality"]["quad_source"] == "manual"
+    assert ready["quad"] == [[15.0, 20.0], [620.0, 25.0], [615.0, 460.0], [20.0, 455.0]]
 
 
 def test_upload_scan_rejects_invalid_quad(client: TestClient):

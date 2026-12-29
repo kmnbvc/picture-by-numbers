@@ -17,11 +17,14 @@ a number and toggles its color on all matching regions.
 
 ### Flow
 
-1. **Capture** — phone camera with live blur/glare/coverage checks and a manual 4-corner fallback.
-2. **Rectify & segment** — perspective-correct the canvas, separate outlines from digits,
+1. **Capture** — phone camera or digital-template upload with advisory live/upload quality
+   checks, an optional manual 4-corner quad override, and a zoomable review canvas.
+2. **Rectify & segment** — perspective-correct the canvas (or use the manual quad),
+   separate outlines from digits with dual-threshold Sauvola plus OCR label hints, and
    extract region polygons and a region-ID raster.
-3. **Recognize** — cluster digit crops by shape and read labels with OCR; regions needing
-   manual correction are highlighted on the Scan status canvas for direct editing.
+3. **Recognize** — group digits into number tokens, run whole-image OCR, shape clusters and
+   batched crop OCR, and recover residual dark-core labels; regions needing manual
+   correction are highlighted on the Scan status canvas for direct editing.
 4. **Color** — switch the same canvas to coloring mode; select a region/number, apply its
    generated color to that number, fill or clear the canvas, and track progress.
 
@@ -81,8 +84,9 @@ a number and toggles its color on all matching regions.
 - **Async worker:** segmentation + OCR takes 5–15 s on CPU — too long for an HTTP request.
 - **Postgres job queue:** `SELECT … FOR UPDATE SKIP LOCKED` gives a reliable single worker
   with retries and no Redis.
-- **Cluster-first recognition:** OCR suggests labels for ≤99 shape clusters; only regions
-  flagged for manual correction are edited on the canvas.
+- **Hybrid OCR + shape clustering:** whole-image and batched crop OCR label tokens,
+  residual dark-core labels are recovered, and shape clustering remains diagnostic only;
+  ambiguous tokens and unlabelled regions are flagged for manual correction on the canvas.
 - **RGB-encoded region-ID PNG:** O(1) tap hit-testing in the browser via `getImageData`.
 - **Local disk for MVP:** fewer moving parts; swap in S3/R2 when scaling.
 
@@ -94,7 +98,7 @@ Next.js web app as the primary UI.
 
 | Layer | Choice |
 |---|---|
-| Frontend | Next.js 15 + TypeScript, native Canvas API, `getUserMedia` |
+| Frontend | Next.js 16 + TypeScript, native Canvas API, `getUserMedia` |
 | API | FastAPI + Pydantic v2 + SQLAlchemy 2 + Alembic |
 | Worker | Python 3.12.x (pinned), OpenCV headless, scikit-image, NumPy, Shapely, scikit-learn, PaddleOCR, ONNX Runtime |
 | Database | PostgreSQL 16 (`SKIP LOCKED` job queue) |
@@ -107,37 +111,63 @@ Next.js web app as the primary UI.
 ### 1. Capture gate (client)
 
 Client-side quality check before upload (advisory; upload is still allowed): flags low
-resolution (< 1600 px on the short/long source dimensions as captured), blur (low Laplacian
-variance), and possible glare (high saturated-pixel ratio). Auto-detect is used on upload;
-the UI also supports a manual 4-corner quad fallback/adjustment.
+resolution (< 1600 px on the short/long source dimensions as captured), blur (low
+edge-gradient variance), and possible glare (high bright-pixel ratio). A failed check shows
+a warning and never blocks upload, so low-resolution digital templates remain usable. The
+worker separately records Laplacian blur variance, glare fraction, and quad coverage in
+`quality`.
+
+Auto-detect handles camera photos and digital templates (preview-gutter crop, border-to-border
+template, or validated photo quad). The UI's manual 4-corner editor is passed as a `quad` JSON
+parameter; the worker honors it directly instead of falling back to auto-detection and records
+`quality.quad_source = "manual"`. The Scan status review canvas includes zoom controls
+(50%–400%, 25% steps, click the percentage to reset).
 
 ### 2. Rectification (worker)
 
-Largest quadrilateral contour → `getPerspectiveTransform` + `warpPerspective` to a
-canonical raster (A4 ≈ 2480×3508, A3 ≈ 3508×4961). Normalize illumination with a
-large-kernel background estimate followed by CLAHE.
+Auto-detected quads try, in order: a product-preview gutter crop (canvas left of a legend),
+a border-to-border full-frame template, then validated multi-threshold Canny contours for
+camera photos. Flat templates fall back to the full frame. A supplied manual quad bypasses
+detection. `getPerspectiveTransform` + `warpPerspective` produce a canonical raster (A4
+1131×1600; A3 1600×2262 when the quad's top edge is at least 2600 px wide). Normalize
+illumination with a local background divide followed by CLAHE.
 
 ### 3. Segmentation
 
-1. Sauvola / adaptive threshold → dark mask.
-2. Classify components: long/thin/large → outlines; compact/small → digit candidates.
-3. Remove digit components from the line mask; close small gaps.
-4. Invert and label free space with `connectedComponents`; fill digit holes.
-5. Watershed on the distance transform if outlines are broken.
-6. Discard regions below a minimum area.
-7. Vectorize with `findContours` + `approxPolyDP`.
-8. Write an RGB-encoded region-ID PNG (`id = R | G<<8 | B<<16`) for hit-testing.
+Whole-image OCR runs first on the rectified canvas; high-confidence detections are passed as
+optional label hints while segmenting.
 
-### 4. Recognition — cluster-first
+1. Dual Sauvola thresholds (permissive weak mask + strong-ink mask) detect faint thin outlines.
+2. Classify components topologically: compact, isolated, strong-ink components are digit
+   candidates; glyph counters inside a candidate are ignored, while components bounding real
+   cells, touching the outer frame, or spanning multiple regions stay outlines.
+3. Re-classify with the border band cleared to recover labels touching the canvas edge.
+4. Remove digit components from the line mask; close small gaps.
+5. For OCR hint boxes with no extracted digit component, erase the glyph core and re-segment
+   only if the baseline free-space topology says erasing cannot merge two significant regions.
+6. Filter digit candidates against the template's median glyph size and drop enclosed artifacts.
+7. Invert and label free space with `connectedComponents`; discard regions below 24 px area or
+   5 px in either dimension.
+8. Vectorize with `findContours` + `approxPolyDP`.
+9. Write an RGB-encoded region-ID PNG (`id = R | G<<8 | B<<16`) for hit-testing.
 
-A kit uses one font, so individual OCR is unnecessary:
+### 4. Recognition — hybrid OCR + shape clustering
 
-1. Group digit components into number tokens by proximity.
-2. Normalize each crop (32×32, deskewed, contrast-normalized) and cluster by shape.
-3. OCR each cluster's medoid with PaddleOCR (digit whitelist) to suggest a label.
-4. Suggest a label for each of the ≤ 99 clusters with PaddleOCR (digit whitelist).
-5. Flag low-purity clusters (e.g., merged 6/9, 3/8) and unlabelled regions for correction
-   on the canvas (the API also supports cluster/token/region label patches).
+1. Group digit components into 1–2 digit tokens by geometric pairing (comparable height,
+   vertical alignment, bounded gap, and no outline crossing the pairing).
+2. Match whole-image OCR detections to tokens by IoU; unmatched high-confidence detections
+   become recovered tokens where they fall inside a region.
+3. Normalize each crop (32×32, deskewed, contrast-normalized) and cluster by shape.
+4. Run recognizer-only batched crop OCR (PaddleOCR) on tokens still unlabelled. Dense
+   low-resolution batches (median glyph height ≤ 12 px) switch to tight 1–2 px padding and
+   Lanczos upscaling; normal labels use 4 px padding and cubic resampling.
+5. Recover residual labels that never became isolated digit components: find dark-core glyph
+   candidates, pair/merge adjacent single-digit tokens, OCR batched probes at high confidence,
+   and dedupe to one label per region. Tokens carry `label_source` (`image_ocr`, `crop_ocr`,
+   or `core_ocr`).
+6. Leave unread tokens in the `0` review cluster; flag unlabelled regions with
+   `needs_review`. The canvas supports direct token/region edits (the API also supports
+   cluster/token/region label patches).
 
 Expected auto-purity on clean scans: > 95%, reaching effectively 100% after a short
 review. Corrections are persisted as training data.
@@ -194,7 +224,7 @@ GET    /v1/palettes                     fixed acrylic presets (legacy)
 POST   /v1/projects
 GET    /v1/projects
 GET    /v1/projects/{id}                project and its scans
-POST   /v1/projects/{id}/scans          multipart → 202
+POST   /v1/projects/{id}/scans          multipart (+ optional quad query/form) → 202
 GET    /v1/scans/{id}                   status, quality, counts
 GET    /v1/scans/{id}/{rectified,label,outline}.png
 GET    /v1/scans/{id}/clusters          crops, counts, suggested labels
@@ -248,8 +278,8 @@ GET    /v1/templates/{id}/{label,outline,export}.png
 
 | Risk | Mitigation |
 |---|---|
-| Cluster impurity (6/9, 3/8) | Confidence/review flags + token-level correction fallback |
-| Broken outlines | Adaptive threshold, gap closing, watershed; affected regions flagged for review |
+| Ambiguous digits / label errors (6/9, 3/8) | High-confidence OCR + review flags + token/region correction fallback |
+| Broken outlines | Dual-threshold Sauvola, OCR hint cleanup with topology guard, gap closing; affected regions flagged for review |
 | Tiny digits at A3 | Capture gate warns on low-resolution images; token crops are upscaled before OCR |
 | Glare / wrinkles | Illumination normalization; optional TPS dewarp later |
 | Raster memory | RGB-encoded label PNG for O(1) hit-testing; fills/numbers drawn as canvas overlays |
