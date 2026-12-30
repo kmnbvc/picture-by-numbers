@@ -4,7 +4,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from pbs_spike.geometry import polygon_iou
 from pbs_spike.rectify import rectify
-from pbs_spike.segment import segment
+from pbs_spike.segment import segment, thin_outline_mask
 from pbs_spike.synth import (
     draw_canonical,
     find_fonts,
@@ -41,6 +41,20 @@ def test_segment_detects_faint_thin_lines():
     result = segment(image)
     assert len(result["regions"]) == 12
     assert len(result["digits"]) == 0
+
+
+def test_thin_outline_mask_slims_strokes_but_keeps_thin_lines():
+    mask = np.zeros((60, 60), dtype=np.uint8)
+    cv2.line(mask, (10, 10), (10, 50), 255, 5)
+    cv2.line(mask, (30, 10), (30, 50), 255, 1)
+
+    thinned = thin_outline_mask(mask)
+    thinned_bool = thinned > 0
+    mask_bool = mask > 0
+
+    assert thinned_bool.sum() < mask_bool.sum() * 0.7
+    assert not np.any(thinned_bool & ~mask_bool)
+    assert np.all(thinned_bool[10:51, 30])
 
 
 def test_segment_keeps_detailed_polygon_for_large_region():

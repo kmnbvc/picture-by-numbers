@@ -145,8 +145,9 @@ def run_scan(
     # id = R | G << 8 | B << 16 (channel 0 is the low byte).
     Image.fromarray(segmentation["label_raster"], mode="RGB").save(out_dir / "label.png")
 
-    outline = np.full(segmentation["line_mask"].shape, 255, dtype=np.uint8)
-    outline[segmentation["line_mask"] > 0] = 40
+    outline_mask = segmentation.get("outline_mask", segmentation["line_mask"])
+    outline = np.full(outline_mask.shape, 255, dtype=np.uint8)
+    outline[outline_mask > 0] = 40
     cv2.imwrite(str(out_dir / "outline.png"), outline)
 
     tokens_dir = out_dir / "tokens"

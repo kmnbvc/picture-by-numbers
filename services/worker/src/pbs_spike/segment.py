@@ -7,8 +7,9 @@ from dataclasses import dataclass
 
 import cv2
 import numpy as np
-from scipy.ndimage import distance_transform_edt
+from scipy.ndimage import distance_transform_edt, find_objects
 from skimage.filters import threshold_sauvola
+from skimage.morphology import skeletonize
 
 from .config import (
     BORDER_CLEAR_DILATE,
@@ -536,6 +537,23 @@ def segment(
     return base
 
 
+def thin_outline_mask(line_mask: np.ndarray) -> np.ndarray:
+    """Return a slimmer outline mask (roughly 1-2 px) for display.
+
+    The raw Sauvola line mask includes the anti-aliased halo around printed
+    strokes, which makes rendered outlines look chunky. Skeletonize to the
+    stroke centreline, add back one pixel of width while staying inside the
+    original mask, and keep single-pixel strokes intact.
+    """
+    mask = line_mask > 0
+    if not mask.any():
+        return np.zeros_like(line_mask, dtype=np.uint8)
+    skeleton = skeletonize(mask).astype(np.uint8)
+    widened = cv2.dilate(skeleton, np.ones((2, 2), np.uint8)) > 0
+    thinned = widened & mask
+    return thinned.astype(np.uint8) * 255
+
+
 def _segment_once(
     gray: np.ndarray,
     min_region_area: int,
@@ -560,47 +578,77 @@ def _segment_once(
     free = (line_mask == 0).astype(np.uint8)
     n, labels, stats, centroids = cv2.connectedComponentsWithStats(free, connectivity=4)
 
-    regions: list[Region] = []
-    keep: list[tuple[int, Region]] = []
+    candidates: list[dict] = []
     for label in range(1, n):
         x, y, bw, bh, area = stats[label]
         if area < min_region_area or bw < min_region_dim or bh < min_region_dim:
             continue
         sub = (labels[y : y + bh, x : x + bw] == label).astype(np.uint8)
-        contours, _ = cv2.findContours(sub, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        if not contours:
-            continue
-        contour = max(contours, key=cv2.contourArea)
-        peri = cv2.arcLength(contour, True)
-        eps = min(
-            POLYGON_APPROX_MAX_EPS,
-            max(POLYGON_APPROX_MIN_EPS, POLYGON_APPROX_EPS * peri),
-        )
-        approx = cv2.approxPolyDP(contour, eps, True).reshape(-1, 2).astype(np.float32)
-        if len(approx) < 3:
-            continue
-        approx[:, 0] += x
-        approx[:, 1] += y
-
         dist = distance_transform_edt(sub)
         iy, ix = np.unravel_index(int(np.argmax(dist)), dist.shape)
-        region = Region(
-            raster_id=len(keep) + 1,
-            component_label=label,
-            polygon=approx,
-            centroid=centroids[label].astype(np.float32),
-            label_point=np.array([x + ix, y + iy], dtype=np.float32),
-            area=float(area),
-            bbox=[int(x), int(y), int(x + bw), int(y + bh)],
+        candidates.append(
+            {
+                "label": label,
+                "centroid": centroids[label].astype(np.float32),
+                "label_point": np.array([x + ix, y + iy], dtype=np.float32),
+            }
         )
-        keep.append((label, region))
-        regions.append(region)
 
     height, width = gray.shape
     remap = np.zeros(n, dtype=np.int64)
-    for raster_id, (label, _) in enumerate(keep, start=1):
-        remap[label] = raster_id
+    for raster_id, candidate in enumerate(candidates, start=1):
+        remap[candidate["label"]] = raster_id
     rid_map = remap[labels]
+
+    # Render outlines thinner than the raw threshold mask, then let the
+    # neighbouring regions reclaim the trimmed halo pixels. Region topology and
+    # recognition barriers still use the full line mask.
+    outline_mask = thin_outline_mask(line_mask)
+    if candidates:
+        to_fill = (line_mask > 0) & (outline_mask == 0)
+        if to_fill.any():
+            _, nearest_idx = distance_transform_edt(rid_map == 0, return_indices=True)
+            nearest = rid_map[nearest_idx[0], nearest_idx[1]]
+            rid_map[to_fill] = nearest[to_fill]
+
+    regions: list[Region] = []
+    keep: list[tuple[int, Region]] = []
+    if candidates:
+        slices = find_objects(rid_map, max_label=len(candidates))
+        for raster_id, candidate in enumerate(candidates, start=1):
+            sl = slices[raster_id - 1]
+            if sl is None:
+                continue
+            ys, xs = sl
+            y0, y1 = ys.start, ys.stop
+            x0, x1 = xs.start, xs.stop
+            sub = (rid_map[y0:y1, x0:x1] == raster_id).astype(np.uint8)
+            contours, _ = cv2.findContours(sub, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            if not contours:
+                continue
+            contour = max(contours, key=cv2.contourArea)
+            peri = cv2.arcLength(contour, True)
+            eps = min(
+                POLYGON_APPROX_MAX_EPS,
+                max(POLYGON_APPROX_MIN_EPS, POLYGON_APPROX_EPS * peri),
+            )
+            approx = cv2.approxPolyDP(contour, eps, True).reshape(-1, 2).astype(np.float32)
+            if len(approx) < 3:
+                continue
+            approx[:, 0] += x0
+            approx[:, 1] += y0
+            region = Region(
+                raster_id=raster_id,
+                component_label=candidate["label"],
+                polygon=approx,
+                centroid=candidate["centroid"],
+                label_point=candidate["label_point"],
+                area=float(np.count_nonzero(sub)),
+                bbox=[int(x0), int(y0), int(x1), int(y1)],
+            )
+            keep.append((candidate["label"], region))
+            regions.append(region)
+
     label_raster = np.empty((height, width, 3), dtype=np.uint8)
     label_raster[:, :, 0] = (rid_map & 0xFF).astype(np.uint8)
     label_raster[:, :, 1] = ((rid_map >> 8) & 0xFF).astype(np.uint8)
@@ -610,6 +658,7 @@ def _segment_once(
         "regions": regions,
         "label_raster": label_raster,
         "line_mask": line_mask,
+        "outline_mask": outline_mask,
         "digit_mask": digit_mask,
         "digits": _public_digits(digits),
         "dark": dark,
