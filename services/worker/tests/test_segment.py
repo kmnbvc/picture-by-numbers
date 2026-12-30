@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -131,6 +133,27 @@ def test_clean_label_hints_erases_isolated_glyph_core():
 
     base["digit_mask"][32, 32] = 255
     assert _clean_label_hints(gray, base, [[28, 28, 38, 38]], 24, 5) is None
+
+
+def test_segment_keeps_narrow_number_7_region_whole():
+    fixture = Path(__file__).parent / "fixtures" / "reg7_scan.png"
+    gray = cv2.imread(str(fixture), cv2.IMREAD_GRAYSCALE)
+    assert gray is not None
+
+    result = segment(gray)
+    raster = result["label_raster"]
+    ids = (
+        raster[:, :, 0].astype(np.int32)
+        | (raster[:, :, 1].astype(np.int32) << 8)
+        | (raster[:, :, 2].astype(np.int32) << 16)
+    )
+    # Upper leaf and lower body of the region labeled 7 must stay connected.
+    upper = int(ids[34, 19])
+    lower = int(ids[82, 34])
+    assert upper > 0
+    assert upper == lower
+    region = next(r for r in result["regions"] if r.raster_id == upper)
+    assert region.area > 500
 
 
 def test_erase_merges_regions_rejects_candidate_that_bridges_outline():

@@ -571,9 +571,31 @@ def _segment_once(
     )
     # Bridge one-pixel breaks in outlines after digits are removed. Doing this
     # on the line-only mask closes outlines without merging digits into lines.
-    line_mask = cv2.morphologyEx(
+    # A plain morphological close also fills bright paper channels where two
+    # nearby outlines nearly touch, pinching narrow paint regions apart. Only
+    # accept bridge pixels close to real line endpoints: broken outline ends
+    # qualify, while a pinch between two continuous parallel strokes does not.
+    mask = line_mask > 0
+    skeleton = skeletonize(mask).astype(np.uint8)
+    neighbors = cv2.filter2D(skeleton, -1, np.ones((3, 3), np.uint8)) - skeleton
+    endpoints = (skeleton > 0) & (neighbors == 1)
+    closed_mask = cv2.morphologyEx(
         line_mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8), iterations=1
     )
+    bridge = (closed_mask > 0) & ~mask
+    if bridge.any() and endpoints.any():
+        near_endpoints = (
+            cv2.dilate(
+                endpoints.astype(np.uint8),
+                np.ones((5, 5), np.uint8),
+                iterations=1,
+            )
+            > 0
+        )
+        bridge &= near_endpoints
+        if bridge.any():
+            line_mask = line_mask.copy()
+            line_mask[bridge] = 255
 
     free = (line_mask == 0).astype(np.uint8)
     n, labels, stats, centroids = cv2.connectedComponentsWithStats(free, connectivity=4)

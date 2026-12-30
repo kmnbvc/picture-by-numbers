@@ -142,7 +142,8 @@ optional label hints while segmenting.
    candidates; glyph counters inside a candidate are ignored, while components bounding real
    cells, touching the outer frame, or spanning multiple regions stay outlines.
 3. Re-classify with the border band cleared to recover labels touching the canvas edge.
-4. Remove digit components from the line mask; close small gaps.
+4. Remove digit components from the line mask; close small gaps at outline endpoints only
+   (not bright paper channels between nearby outlines).
 5. For OCR hint boxes with no extracted digit component, erase the glyph core and re-segment
    only if the baseline free-space topology says erasing cannot merge two significant regions.
 6. Filter digit candidates against the template's median glyph size and drop enclosed artifacts.
