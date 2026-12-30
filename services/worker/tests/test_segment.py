@@ -43,6 +43,35 @@ def test_segment_detects_faint_thin_lines():
     assert len(result["digits"]) == 0
 
 
+def test_segment_keeps_detailed_polygon_for_large_region():
+    h = w = 1200
+    image = np.full((h, w), 255, dtype=np.uint8)
+    cx = cy = 600
+    teeth = 72
+    points = []
+    for i in range(teeth * 4):
+        theta = 2 * np.pi * i / (teeth * 4)
+        radius = 480 if (i // 4) % 2 == 0 else 410
+        points.append([int(round(cx + radius * np.cos(theta))), int(round(cy + radius * np.sin(theta)))])
+    cv2.polylines(image, [np.asarray(points, np.int32)], True, 40, 2)
+
+    result = segment(image)
+    raster = result["label_raster"]
+    rid = (
+        raster[:, :, 0].astype(np.int32)
+        | (raster[:, :, 1].astype(np.int32) << 8)
+        | (raster[:, :, 2].astype(np.int32) << 16)
+    )
+    target = int(rid[cy, cx])
+    region = next(r for r in result["regions"] if r.raster_id == target)
+    mask = (rid == target).astype(np.uint8)
+    polygon_mask = np.zeros((h, w), dtype=np.uint8)
+    cv2.fillPoly(polygon_mask, [np.round(region.polygon).astype(np.int32)], 1)
+    inter = int(np.count_nonzero((polygon_mask > 0) & (mask > 0)))
+    union = int(np.count_nonzero((polygon_mask > 0) | (mask > 0)))
+    assert inter / union > 0.995
+
+
 def test_segment_treats_glyph_counters_as_digits_not_regions():
     image = Image.new("L", (360, 120), 255)
     draw = ImageDraw.Draw(image)

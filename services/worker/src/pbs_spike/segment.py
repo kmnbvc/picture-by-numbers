@@ -37,6 +37,8 @@ from .config import (
     MIN_REGION_AREA,
     MIN_REGION_DIM,
     POLYGON_APPROX_EPS,
+    POLYGON_APPROX_MAX_EPS,
+    POLYGON_APPROX_MIN_EPS,
     SAUVOLA_K,
     SAUVOLA_STRONG_K,
     SAUVOLA_WINDOW,
@@ -570,7 +572,10 @@ def _segment_once(
             continue
         contour = max(contours, key=cv2.contourArea)
         peri = cv2.arcLength(contour, True)
-        eps = max(0.5, POLYGON_APPROX_EPS * peri)
+        eps = min(
+            POLYGON_APPROX_MAX_EPS,
+            max(POLYGON_APPROX_MIN_EPS, POLYGON_APPROX_EPS * peri),
+        )
         approx = cv2.approxPolyDP(contour, eps, True).reshape(-1, 2).astype(np.float32)
         if len(approx) < 3:
             continue

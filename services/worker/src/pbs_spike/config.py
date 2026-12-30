@@ -49,7 +49,13 @@ BORDER_CLEAR_DILATE = 3
 # Enclosed free components up to this fraction of a candidate's bounding box
 # are glyph counters (the holes in 0/6/8/9), not separate paint regions.
 GLYPH_HOLE_MAX_FRAC = 0.35
+# Region polygon simplification. The Douglas-Peucker tolerance scales with the
+# contour perimeter for small shapes, but is clamped to a pixel range so large
+# regions keep their detailed, concave borders instead of being flattened by a
+# perimeter-proportional tolerance.
 POLYGON_APPROX_EPS = 0.0025
+POLYGON_APPROX_MIN_EPS = 0.5
+POLYGON_APPROX_MAX_EPS = 1.5
 OUTLINE_MIN_LENGTH = 60
 TOKEN_EPS = 30
 TOKEN_MAX_DIGITS = 2
