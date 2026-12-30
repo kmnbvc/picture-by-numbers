@@ -21,6 +21,7 @@ services:
     build:
       context: ..
       dockerfile: services/api/Dockerfile
+      target: api
     environment:
       PBS_DATA_DIR: /data
       PBS_DATABASE_URL: postgresql://${POSTGRES_USER:-pbs}:${POSTGRES_PASSWORD:-pbs}@postgres:5432/${POSTGRES_DB:-pbs}
@@ -56,6 +57,7 @@ services:
     build:
       context: ..
       dockerfile: services/api/Dockerfile
+      target: worker
     environment:
       PBS_DATA_DIR: /data
       PBS_DATABASE_URL: postgresql://${POSTGRES_USER:-pbs}:${POSTGRES_PASSWORD:-pbs}@postgres:5432/${POSTGRES_DB:-pbs}

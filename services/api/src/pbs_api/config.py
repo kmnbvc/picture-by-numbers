@@ -9,6 +9,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[4]
 DEFAULT_DATA_DIR = REPO_ROOT / "var"
 
+# Keep in sync with pbs_spike.config.MAX_NUMBERS (1-2 digit labels, 1..99).
+MAX_NUMBERS = 99
+
 
 def _bool(name: str, default: bool) -> bool:
     value = os.getenv(name)

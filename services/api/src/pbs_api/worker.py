@@ -5,9 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-
-from pbs_spike.ocr import DigitOCR, build_ocr
-from pbs_spike.scan import run_scan
+from typing import Any
 
 from . import db, service
 from .config import Settings
@@ -36,15 +34,17 @@ class ScanWorker:
         self.ocr_backend = ocr_backend
         self.poll_interval = poll_interval
         self.max_attempts = max_attempts
-        self._ocr: DigitOCR | None = None
+        self._ocr: Any = None
         self.sentry_dsn = sentry_dsn
         self.sentry_environment = sentry_environment
         self.sentry_release = sentry_release
 
-    def _ocr_engine(self) -> DigitOCR:
-        # Loaded lazily: initialising PaddleOCR is expensive and only needed
-        # when there is an actual scan to process.
+    def _ocr_engine(self) -> Any:
+        # Imported lazily so the API process/image does not need worker CV/OCR
+        # dependencies when PBS_WORKER=0.
         if self._ocr is None:
+            from pbs_spike.ocr import build_ocr
+
             self._ocr = build_ocr(self.ocr_backend)
         return self._ocr
 
@@ -63,6 +63,8 @@ class ScanWorker:
         try:
             if job["kind"] != "scan":
                 raise ValueError(f"unknown job kind: {job['kind']}")
+            from pbs_spike.scan import run_scan
+
             with self.db.connect() as conn:
                 scan = service.get_scan(conn, scan_id)
             result = run_scan(

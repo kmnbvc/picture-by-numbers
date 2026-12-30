@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from pbs_spike.config import MAX_NUMBERS
+from .config import MAX_NUMBERS
 from pydantic import BaseModel, Field, model_validator
 
 

@@ -1,4 +1,24 @@
-FROM python:3.12-slim
+# Shared Dockerfile with separate targets so the API image does not ship the
+# worker's large CV/OCR dependency stack.
+
+FROM python:3.12-slim AS api
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+COPY services/api /app/services/api
+
+RUN pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir -e /app/services/api
+
+ENV PBS_DATA_DIR=/data
+EXPOSE 8000
+CMD ["uvicorn", "pbs_api.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+
+
+FROM python:3.12-slim AS worker
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
@@ -17,5 +37,4 @@ RUN pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir -e /app/services/worker -e /app/services/api
 
 ENV PBS_DATA_DIR=/data
-EXPOSE 8000
-CMD ["uvicorn", "pbs_api.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["python", "-m", "pbs_api.worker"]

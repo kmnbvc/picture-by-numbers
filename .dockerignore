@@ -1,0 +1,26 @@
+# Version control and local tooling
+.git
+.idea
+.mimocode
+.env
+
+# Python local environments/caches (never copy host .venv into images)
+.venv
+**/.venv
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/*.egg-info
+
+# Node build artifacts
+**/node_modules
+**/.next
+
+# Local runtime data
+data
+var
+artifacts
+
+# Test suites are not needed at runtime
+services/api/tests
+services/worker/tests

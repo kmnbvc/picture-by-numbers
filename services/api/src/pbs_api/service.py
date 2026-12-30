@@ -11,11 +11,10 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-import cv2
 import numpy as np
 from PIL import Image
-from pbs_spike.config import MAX_NUMBERS
 
+from .config import MAX_NUMBERS
 from .db import enqueue_job, utc_now
 from .palettes import get_preset
 from .storage import Storage
@@ -79,9 +78,10 @@ def _normalize_quad(quad: Any) -> list[list[float]]:
         if not (np.isfinite(x) and np.isfinite(y)):
             raise StateError("quad points must be finite numbers")
         out.append([round(x, 2), round(y, 2)])
-    # Basic sanity: non-degenerate area
-    pts = np.array(out, dtype=np.float32)
-    area = abs(float(cv2.contourArea(pts)))
+    # Basic sanity: non-degenerate area (shoelace formula)
+    pts = np.array(out, dtype=np.float64)
+    x, y = pts[:, 0], pts[:, 1]
+    area = abs(float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1)))) / 2.0
     if area < 100:
         raise StateError("quad is too small or degenerate")
     return out
