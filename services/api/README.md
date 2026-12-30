@@ -83,6 +83,7 @@ var/storage/templates/<id>/label.png, outline.png, export.png
 | `GET` | `/v1/projects/{id}` | Project and its scans |
 | `POST` | `/v1/projects/{id}/scans` | Multipart upload (optional `quad` JSON query or form field) → `202` with a queued scan |
 | `GET` | `/v1/scans/{id}` | Status, advisory quality (`quad_source`), region/review counts |
+| `DELETE` | `/v1/scans/{id}` | Delete scan, its template/fills, and stored artifacts |
 | `GET` | `/v1/scans/{id}/rectified.png` | Rectified canvas |
 | `GET` | `/v1/scans/{id}/clusters` | Suggested numbers + review bucket |
 | `PATCH` | `/v1/scans/{id}/clusters/{cid}` | `{label}` — label every token in the group |

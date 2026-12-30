@@ -454,6 +454,31 @@ def _finalized_template(client: TestClient) -> dict:
     return finalized.json()
 
 
+def test_delete_scan_cascades_and_removes_artifacts(client: TestClient):
+    template = _finalized_template(client)
+    scan_id = template["scan_id"]
+    template_id = template["id"]
+    project_id = client.get(f"/v1/scans/{scan_id}").json()["project_id"]
+    storage = client.app.state.storage
+    assert storage.path(storage.scan_dir_key(scan_id)).is_dir()
+    assert storage.path(storage.template_dir_key(template_id)).is_dir()
+
+    assert client.delete(f"/v1/scans/{scan_id}").status_code == 204
+    assert client.get(f"/v1/scans/{scan_id}").status_code == 404
+    assert client.get(f"/v1/templates/{template_id}").status_code == 404
+    assert client.delete(f"/v1/scans/{scan_id}").status_code == 404
+    assert client.get(f"/v1/projects/{project_id}").json()["scans"] == []
+    assert not storage.path(storage.scan_dir_key(scan_id)).exists()
+    assert not storage.path(storage.template_dir_key(template_id)).exists()
+    with client.app.state.db.connect() as conn:
+        for table in ("tokens", "regions", "palettes", "templates", "fills"):
+            assert conn.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()["n"] == 0
+
+    queued = upload_canvas(client)
+    assert client.delete(f"/v1/scans/{queued['id']}").status_code == 204
+    assert drain_queue(client) == 0
+
+
 def test_template_fills_apply_and_clear(client: TestClient):
     template = _finalized_template(client)
     template_id = template["id"]

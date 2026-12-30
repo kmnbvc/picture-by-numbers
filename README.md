@@ -226,6 +226,7 @@ GET    /v1/projects
 GET    /v1/projects/{id}                project and its scans
 POST   /v1/projects/{id}/scans          multipart (+ optional quad query/form) → 202
 GET    /v1/scans/{id}                   status, quality, counts
+DELETE /v1/scans/{id}                   delete scan, template, and artifacts
 GET    /v1/scans/{id}/{rectified,label,outline}.png
 GET    /v1/scans/{id}/clusters          crops, counts, suggested labels
 PATCH  /v1/scans/{id}/clusters/{cid}    { label }

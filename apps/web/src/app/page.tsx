@@ -6,7 +6,7 @@ import { AuthGate } from "../components/AuthGate";
 import { ProjectList } from "../components/ProjectList";
 import { client, errorMessage } from "../lib/api";
 import { useAuth } from "../lib/useAuth";
-import type { ProjectDetail, ToastState } from "../lib/types";
+import type { ProjectDetail, Scan, ToastState } from "../lib/types";
 
 export default function Home() {
   const auth = useAuth();
@@ -72,6 +72,17 @@ export default function Home() {
     showToast("Logged out.", "ok");
   }
 
+  async function onDeleteScan(scan: Scan) {
+    try {
+      await client.deleteScan(scan.id);
+      showToast(`Scan #${scan.id} deleted.`, "ok");
+      await refreshProjects(selectedProjectId ?? undefined);
+    } catch (e: unknown) {
+      if (auth.handleApiError(e, "Failed to delete scan")) return;
+      showToast(errorMessage(e, "Failed to delete scan"), "error");
+    }
+  }
+
   const authBlocked = auth.enabled && !auth.authenticated;
 
   return (
@@ -84,6 +95,7 @@ export default function Home() {
             projects={projects}
             selectedProjectId={selectedProjectId}
             onSelectProject={(id) => setSelectedProjectId(id)}
+            onDeleteScan={onDeleteScan}
           />
         )}
       </main>

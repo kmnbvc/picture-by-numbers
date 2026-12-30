@@ -393,6 +393,16 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
             }
         return result
 
+    @app.delete("/v1/scans/{scan_id}", status_code=204, dependencies=auth)
+    def delete_scan(scan_id: int, request: Request) -> Response:
+        with _db(request).connect() as conn:
+            deleted = service.delete_scan(conn, scan_id)
+        storage = _storage(request)
+        storage.remove_tree(storage.scan_dir_key(scan_id))
+        for template_id in deleted["template_ids"]:
+            storage.remove_tree(storage.template_dir_key(template_id))
+        return Response(status_code=204)
+
     @app.get("/v1/scans/{scan_id}/rectified.png", dependencies=auth)
     def rectified(scan_id: int, request: Request) -> FileResponse:
         with _db(request).connect() as conn:

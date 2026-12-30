@@ -1,3 +1,6 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { ProjectDetail, Scan } from "../lib/types";
 
@@ -8,14 +11,80 @@ function scanLabel(scan: Scan) {
   return base + extra + tpl;
 }
 
+function ScanActionsMenu({ scan, onDeleteScan }: { scan: Scan; onDeleteScan: (scan: Scan) => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    function onPointerDown(event: MouseEvent) {
+      if (!menuRef.current?.contains(event.target as Node)) setOpen(false);
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  async function handleDelete() {
+    setOpen(false);
+    if (!window.confirm(`Delete scan #${scan.id}? This cannot be undone.`)) return;
+    setBusy(true);
+    try {
+      await onDeleteScan(scan);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="menu" ref={menuRef}>
+      <button
+        type="button"
+        className="menu-trigger"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={`Actions for scan #${scan.id}`}
+        onClick={() => setOpen((value) => !value)}
+        disabled={busy}
+      >
+        {busy ? "Deleting..." : "Actions ▾"}
+      </button>
+      {open && (
+        <div className="dropdown-menu" role="menu">
+          <Link role="menuitem" className="dropdown-item" href={`/scans/${scan.id}`} onClick={() => setOpen(false)}>
+            {scan.template_id ? "Open scan" : "Continue"}
+          </Link>
+          {scan.template_id ? (
+            <Link role="menuitem" className="dropdown-item" href={`/templates/${scan.template_id}`} onClick={() => setOpen(false)}>
+              Open coloring
+            </Link>
+          ) : null}
+          <button type="button" role="menuitem" className="dropdown-item danger" onClick={() => { void handleDelete(); }}>
+            Delete scan
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ProjectList({
   projects,
   selectedProjectId,
   onSelectProject,
+  onDeleteScan,
 }: {
   projects: ProjectDetail[];
   selectedProjectId: number | null;
   onSelectProject: (id: number) => void;
+  onDeleteScan: (scan: Scan) => Promise<void>;
 }) {
   const selected = projects.find((p) => p.id === selectedProjectId) || projects[0] || null;
   return (
@@ -50,10 +119,7 @@ export function ProjectList({
                     <div><b>{scanLabel(scan)}</b></div>
                     <div className="hint">{scan.source_name || "upload"}{scan.error ? ` · ${scan.error}` : ""}</div>
                   </div>
-                  <div className="row" style={{ gap: 8 }}>
-                    <Link className="button-link" href={`/scans/${scan.id}`}>{scan.template_id ? "Open scan" : "Continue"}</Link>
-                    {scan.template_id ? <Link className="button-link" href={`/templates/${scan.template_id}`}>Open coloring</Link> : null}
-                  </div>
+                  <ScanActionsMenu scan={scan} onDeleteScan={onDeleteScan} />
                 </div>
               ))}
             </div>

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 ALLOWED_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
@@ -26,6 +27,13 @@ class Storage:
 
     def read(self, key: str) -> bytes:
         return self.path(key).read_bytes()
+
+    def remove_tree(self, key: str) -> None:
+        target = self.path(key)
+        if target.is_dir():
+            shutil.rmtree(target)
+        elif target.exists():
+            target.unlink()
 
     def scan_dir_key(self, scan_id: int) -> str:
         return f"scans/{scan_id}"

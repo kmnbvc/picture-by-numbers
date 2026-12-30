@@ -132,6 +132,23 @@ def get_template_for_scan(conn: Any, scan_id: int) -> dict | None:
     return get_template(conn, int(row["id"]))
 
 
+def delete_scan(conn: Any, scan_id: int) -> dict:
+    get_scan(conn, scan_id)
+    template_ids = [
+        int(row["id"])
+        for row in conn.execute(
+            "SELECT id FROM templates WHERE scan_id = ?", (scan_id,)
+        )
+    ]
+    conn.execute(
+        "DELETE FROM jobs WHERE kind = 'scan' AND ref_id = ?", (scan_id,)
+    )
+    # Templates first so their palette references are gone before cascades run.
+    conn.execute("DELETE FROM templates WHERE scan_id = ?", (scan_id,))
+    conn.execute("DELETE FROM scans WHERE id = ?", (scan_id,))
+    return {"scan_id": scan_id, "template_ids": template_ids}
+
+
 def fail_scan(conn: Any, scan_id: int, error: str) -> None:
     conn.execute(
         "UPDATE scans SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",

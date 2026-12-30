@@ -101,6 +101,7 @@ export const client = {
   createProject: (title: string) => request<Project>("/v1/projects", { method: "POST", ...jsonBody({ title }) }),
   getProject: (projectId: number) => request<ProjectDetail>(`/v1/projects/${projectId}`),
   getScan: (scanId: number) => request<Scan>(`/v1/scans/${scanId}`),
+  deleteScan: (scanId: number) => request<void>(`/v1/scans/${scanId}`, { method: "DELETE" }),
   createScan: async (projectId: number, file: File, quad?: [number, number][]) => {
     const form = new FormData();
     form.append("file", file);
