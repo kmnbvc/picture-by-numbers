@@ -18,6 +18,18 @@ from pbs_api.app import create_app
 from pbs_api.config import Settings
 
 
+class StubOCR:
+    """Lightweight OCR test double: no model downloads and no auto-labels."""
+
+    name = "stub"
+
+    def suggest_image(self, image):
+        return []
+
+    def suggest_boxes(self, image, boxes):
+        return [(None, 0.0)] * len(boxes)
+
+
 @pytest.fixture(scope="session")
 def postgres_url():
     with PostgresContainer("postgres:16-alpine") as pg:
@@ -35,11 +47,12 @@ def client(tmp_path, postgres_url):
     settings = replace(
         Settings.from_env(),
         data_dir=tmp_path / "data",
-        ocr_backend="none",
         worker_enabled=False,
         database_url=postgres_url,
     )
     app = create_app(settings, start_worker=False)
+    if app.state.worker is not None:
+        app.state.worker._ocr = StubOCR()
     with TestClient(app) as test_client:
         # start from a clean schema state for each test
         db = test_client.app.state.db

@@ -101,7 +101,6 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
         ScanWorker(
             database,
             storage,
-            settings.ocr_backend,
             settings.poll_interval,
             sentry_dsn=settings.sentry_dsn,
             sentry_environment=settings.sentry_environment,
@@ -115,7 +114,7 @@ def create_app(settings: Settings | None = None, start_worker: bool | None = Non
     async def lifespan(app: FastAPI):
         # Re-apply after uvicorn's default logging config (uvicorn CLI can override on startup).
         configure_logging(settings.log_level, settings.log_format)
-        logger.info("api_starting", extra={"ocr_backend": settings.ocr_backend, "worker_enabled": bool(worker and (settings.worker_enabled if start_worker is None else start_worker))})
+        logger.info("api_starting", extra={"worker_enabled": bool(worker and (settings.worker_enabled if start_worker is None else start_worker))})
         stop: threading.Event | None = None
         thread: threading.Thread | None = None
         should_start = settings.worker_enabled if start_worker is None else start_worker

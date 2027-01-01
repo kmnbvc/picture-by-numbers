@@ -51,7 +51,6 @@ class JsonFormatter(logging.Formatter):
             "attempts",
             "bytes",
             "reason",
-            "ocr_backend",
         ):
             value = getattr(record, key, None)
             if value is not None:

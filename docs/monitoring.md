@@ -55,7 +55,7 @@ to inspect the merged configuration before starting.
   in-process worker (`PBS_WORKER=1`) to get job counters/histograms.
 - Prometheus + Grafana add roughly 300–500 MB RAM, which fits alongside the
   stack on a 2 vCPU / 4 GB host; the 7-day retention keeps disk growth modest.
-- `./run-local.sh` runs the API on the host (`127.0.0.1:8000`), not inside
+- `./scripts/run-local.sh` runs the API on the host (`127.0.0.1:8000`), not inside
   Compose. To monitor local dev, either add
   `extra_hosts: ["host.docker.internal:host-gateway"]` to Prometheus and target
   `host.docker.internal:8000`, or run `prometheus --config.file=infra/monitoring/prometheus.yml`

@@ -26,9 +26,6 @@ def _csv(name: str, default: str) -> list[str]:
 @dataclass(frozen=True)
 class Settings:
     data_dir: Path = DEFAULT_DATA_DIR
-    # "auto" uses the M0 default backend (PaddleOCR, with fallbacks).
-    # "none" skips OCR suggestions (useful for tests and fast demos).
-    ocr_backend: str = "auto"
     worker_enabled: bool = True
     poll_interval: float = 0.5
     max_upload_bytes: int = 25 * 1024 * 1024
@@ -55,7 +52,6 @@ class Settings:
     def from_env(cls) -> "Settings":
         return cls(
             data_dir=Path(os.getenv("PBS_DATA_DIR", str(DEFAULT_DATA_DIR))).expanduser(),
-            ocr_backend=os.getenv("PBS_OCR_BACKEND", "auto"),
             worker_enabled=_bool("PBS_WORKER", True),
             poll_interval=float(os.getenv("PBS_POLL_INTERVAL", "0.5")),
             max_upload_bytes=int(os.getenv("PBS_MAX_UPLOAD_BYTES", str(25 * 1024 * 1024))),

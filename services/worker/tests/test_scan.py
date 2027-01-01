@@ -4,9 +4,18 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from pbs_spike.ocr import NoOCR
 from pbs_spike.scan import ScanError, run_scan
 from pbs_spike.synth import generate_sample
+
+
+class StubOCR:
+    name = "stub"
+
+    def suggest_image(self, image):
+        return []
+
+    def suggest_boxes(self, image, boxes):
+        return [(None, 0.0)] * len(boxes)
 
 
 def test_run_scan_writes_serializable_artifacts(tmp_path: Path):
@@ -14,7 +23,7 @@ def test_run_scan_writes_serializable_artifacts(tmp_path: Path):
     source = tmp_path / "source.jpg"
     cv2.imwrite(str(source), photo)
 
-    result = run_scan(source, tmp_path / "scan", NoOCR())
+    result = run_scan(source, tmp_path / "scan", StubOCR())
     json.dumps(result)  # everything handed to the API must serialize
 
     assert result["quality"]["quad_detected"] is True
@@ -42,7 +51,7 @@ def test_run_scan_reads_transparent_png(tmp_path: Path):
     source = tmp_path / "transparent.png"
     cv2.imwrite(str(source), rgba)
 
-    result = run_scan(source, tmp_path / "scan", NoOCR())
+    result = run_scan(source, tmp_path / "scan", StubOCR())
     assert result["quality"]["quad_detected"] is True
     assert result["quad"][1][0] == width - 1
     assert len(result["regions"]) > 0
@@ -50,7 +59,7 @@ def test_run_scan_reads_transparent_png(tmp_path: Path):
 
 def test_run_scan_rejects_unreadable_source(tmp_path: Path):
     try:
-        run_scan(tmp_path / "missing.jpg", tmp_path / "scan", NoOCR())
+        run_scan(tmp_path / "missing.jpg", tmp_path / "scan", StubOCR())
     except ScanError as exc:
         assert "cannot read image" in str(exc)
     else:

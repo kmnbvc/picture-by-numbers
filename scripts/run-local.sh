@@ -3,18 +3,16 @@ set -euo pipefail
 
 # Local dev runner for Picture by Numbers (API + worker + Next.js web).
 # Usage:
-#   ./run-local.sh
-#   PBS_OCR_BACKEND=none ./run-local.sh
-#   API_PORT=8001 WEB_PORT=3001 ./run-local.sh
-#   PBS_KEEP_POSTGRES_ON_EXIT=1 ./run-local.sh  # leave auto-started Postgres running
+#   ./scripts/run-local.sh
+#   API_PORT=8001 WEB_PORT=3001 ./scripts/run-local.sh
+#   PBS_KEEP_POSTGRES_ON_EXIT=1 ./scripts/run-local.sh  # leave auto-started Postgres running
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 API_HOST="${API_HOST:-127.0.0.1}"
 API_PORT="${API_PORT:-8000}"
 WEB_PORT="${WEB_PORT:-3000}"
-PBS_OCR_BACKEND="${PBS_OCR_BACKEND:-auto}"
 PBS_DATA_DIR="${PBS_DATA_DIR:-$ROOT_DIR/var}"
 PBS_DATABASE_URL="${PBS_DATABASE_URL:-postgresql+psycopg://pbs:pbs@127.0.0.1:5432/pbs}"
 export PBS_DATABASE_URL
@@ -369,7 +367,7 @@ ensure_local_postgres() {
   err "Check logs: ${COMPOSE_CMD[*]} ${POSTGRES_COMPOSE_ARGS[*]} logs postgres"
   err "If this uses an existing Docker volume initialized with different credentials, reset it:"
   err "  ${COMPOSE_CMD[*]} ${POSTGRES_COMPOSE_ARGS[*]} down -v"
-  err "Or run on a fresh port/project: PBS_DB_PORT=55432 PBS_COMPOSE_PROJECT_NAME=pbs-local-2 ./run-local.sh"
+  err "Or run on a fresh port/project: PBS_DB_PORT=55432 PBS_COMPOSE_PROJECT_NAME=pbs-local-2 ./scripts/run-local.sh"
   exit 1
 }
 
@@ -399,7 +397,6 @@ mkdir -p "$PBS_DATA_DIR"
 
 export PBS_DATA_DIR
 export PBS_DATABASE_URL
-export PBS_OCR_BACKEND
 export PBS_HOST="$API_HOST"
 export PBS_PORT="$API_PORT"
 # Dev mode: API serves local dev UI/API usage from Next dev server.
@@ -411,7 +408,7 @@ export API_PROXY_TARGET="${API_PROXY_TARGET:-http://${API_HOST}:${API_PORT}}"
 export NEXT_PUBLIC_API_BASE="${NEXT_PUBLIC_API_BASE:-}"
 export NODE_ENV="${NODE_ENV:-development}"
 
-log "Starting API in dev mode (reload) on http://${API_HOST}:${API_PORT} with PBS_OCR_BACKEND=${PBS_OCR_BACKEND} ..."
+log "Starting API in dev mode (reload) on http://${API_HOST}:${API_PORT} ..."
 (
   cd "$ROOT_DIR"
   exec "$VENV_PY" -m uvicorn pbs_api.app:create_app --factory --host "$API_HOST" --port "$API_PORT" --reload

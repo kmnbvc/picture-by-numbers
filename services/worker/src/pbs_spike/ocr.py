@@ -1,4 +1,4 @@
-"""Pluggable digit OCR for cluster labelling suggestions."""
+"""Digit OCR for cluster labelling suggestions."""
 
 from __future__ import annotations
 
@@ -11,22 +11,23 @@ import numpy as np
 from .config import (
     MAX_NUMBERS,
     OCR_CROP_BATCH,
+    OCR_CROP_DENSE_HEIGHT,
     OCR_CROP_DENSE_MAX_PAD,
-    OCR_CROP_DENSE_MEDIAN_HEIGHT,
     OCR_CROP_DENSE_PAD,
     OCR_CROP_HEIGHT,
     OCR_CROP_PAD,
     OCR_CROP_WIDTH,
-    OCR_UPSCALE,
 )
 
 
 class DigitOCR(Protocol):
     name: str
 
-    def suggest(self, crop: np.ndarray) -> tuple[int | None, float]: ...
-
     def suggest_image(self, image: np.ndarray) -> list[dict]: ...
+
+    def suggest_boxes(
+        self, image: np.ndarray, boxes: list[Any]
+    ) -> list[tuple[int | None, float]]: ...
 
 
 def _parse_crop_text(text: Any, score: Any) -> tuple[int | None, float]:
@@ -39,7 +40,19 @@ def _parse_crop_text(text: Any, score: Any) -> tuple[int | None, float]:
     return value, float(score) if score is not None else 0.0
 
 
-def _detection(box: Any, text: Any, score: Any) -> dict | None:
+def _polygon_points(box: Any) -> np.ndarray | None:
+    try:
+        points = np.asarray(box, dtype=np.float32)
+    except (TypeError, ValueError):
+        return None
+    if points.shape != (4, 2) or not np.all(np.isfinite(points)):
+        return None
+    return points
+
+
+def _detection(
+    box: Any, text: Any, score: Any, *, poly: Any = None
+) -> dict | None:
     """Normalize one OCR result into the pipeline's detection contract."""
     digits = re.sub(r"\D", "", str(text))
     if not digits:
@@ -53,8 +66,15 @@ def _detection(box: Any, text: Any, score: Any) -> dict | None:
         x0, y0 = points.min(axis=0)
         x1, y1 = points.max(axis=0)
 
+    polygon = _polygon_points(poly)
+    if polygon is None:
+        polygon = np.asarray(
+            [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], dtype=np.float32
+        )
+
     return {
         "bbox": [float(x0), float(y0), float(x1), float(y1)],
+        "poly": [[float(x), float(y)] for x, y in polygon],
         "text": digits,
         "value": int(digits) % 100,
         "score": float(score) if score is not None else 0.0,
@@ -65,9 +85,9 @@ class PaddleDigitOCR:
     """PaddleOCR 3.x backend using the ONNX Runtime engine.
 
     The ONNX engine is used because it works on CPUs without PaddlePaddle's AVX
-    requirements and on Python 3.12. Whole-image OCR is the primary path;
-    per-crop inference is intentionally disabled because it is much slower and
-    adds little coverage on the synthetic baseline.
+    requirements and on Python 3.12. Whole-image OCR is the primary path, and
+    batched recognizer-only crop OCR is available through ``suggest_boxes`` for
+    tokens that need a closer read.
     """
 
     name = "paddleocr"
@@ -119,16 +139,12 @@ class PaddleDigitOCR:
         return cv2.resize(crop, (new_w, OCR_CROP_HEIGHT), interpolation=interp)
 
     @staticmethod
-    def _is_dense_batch(boxes: list[Any]) -> bool:
-        heights: list[float] = []
-        for bbox in boxes:
-            try:
-                heights.append(float(bbox[3]) - float(bbox[1]))
-            except (IndexError, TypeError, ValueError):
-                continue
-        if not heights:
+    def _is_dense_box(bbox: Any) -> bool:
+        try:
+            height = float(bbox[3]) - float(bbox[1])
+        except (IndexError, TypeError, ValueError):
             return False
-        return float(np.median(heights)) <= OCR_CROP_DENSE_MEDIAN_HEIGHT
+        return 0.0 < height <= OCR_CROP_DENSE_HEIGHT
 
     @staticmethod
     def _dense_pad(bbox: Any) -> int:
@@ -177,11 +193,14 @@ class PaddleDigitOCR:
             if image.ndim == 2
             else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         )
-        dense = self._is_dense_batch(boxes)
         crops: list[np.ndarray] = []
         positions: list[int] = []
         results: list[tuple[int | None, float]] = [(None, 0.0)] * len(boxes)
         for idx, bbox in enumerate(boxes):
+            # Choose preprocessing per box: dense/tiny glyphs get tight padding
+            # and Lanczos upscaling while normal labels keep standard padding,
+            # so multi-scale templates are handled optimally in one call.
+            dense = self._is_dense_box(bbox)
             pad = self._dense_pad(bbox) if dense else OCR_CROP_PAD
             crop = self._prepare_crop(gray, bbox, pad=pad, dense=dense)
             if crop is not None:
@@ -220,17 +239,23 @@ class PaddleDigitOCR:
             return []
 
         payload = result[0].json["res"]
+        polys = payload.get("rec_polys")
+        if polys is None:
+            polys = []
         boxes = payload.get("rec_boxes")
         if boxes is None or len(boxes) == 0:
-            boxes = payload.get("rec_polys", [])
+            boxes = polys
 
         detections: list[dict] = []
-        for text, score, box in zip(
-            payload.get("rec_texts", []),
-            payload.get("rec_scores", []),
-            boxes,
+        for idx, (text, score, box) in enumerate(
+            zip(
+                payload.get("rec_texts", []),
+                payload.get("rec_scores", []),
+                boxes,
+            )
         ):
-            detection = _detection(box, text, score)
+            poly = polys[idx] if idx < len(polys) else None
+            detection = _detection(box, text, score, poly=poly)
             if detection is not None:
                 detections.append(detection)
         return detections
@@ -257,98 +282,5 @@ class PaddleDigitOCR:
         if scale < 1:
             for det in detections:
                 det["bbox"] = [v / scale for v in det["bbox"]]
+                det["poly"] = [[x / scale, y / scale] for x, y in det["poly"]]
         return detections
-
-    def suggest(self, crop: np.ndarray) -> tuple[int | None, float]:
-        # Quick whole-image OCR is preferred; batched crop recognition is
-        # exposed through suggest_boxes below.
-        return None, 0.0
-
-
-class RapidDigitOCR:
-    """Optional ONNX OCR backend retained from M0 for A/B comparisons."""
-
-    name = "rapidocr"
-
-    def __init__(self) -> None:
-        from rapidocr_onnxruntime import RapidOCR
-
-        self._engine = RapidOCR()
-
-    @staticmethod
-    def _parse(result: Any) -> list[dict]:
-        detections: list[dict] = []
-        for item in result or []:
-            detection = _detection(
-                item[0] if len(item) > 0 else [],
-                item[1] if len(item) > 1 else "",
-                item[2] if len(item) > 2 else 0.0,
-            )
-            if detection is not None:
-                detections.append(detection)
-        return detections
-
-    def suggest_image(self, image: np.ndarray) -> list[dict]:
-        h, w = image.shape[:2]
-        scale = min(1.0, 2400.0 / max(h, w))
-        img = (
-            cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-            if scale < 1
-            else image
-        )
-        result, _ = self._engine(img)
-        detections = self._parse(result)
-        if scale < 1:
-            for det in detections:
-                det["bbox"] = [v / scale for v in det["bbox"]]
-        return detections
-
-    def suggest(self, crop: np.ndarray) -> tuple[int | None, float]:
-        # Normalized crops use 1 = ink, 0 = paper; OCR wants dark ink on white paper.
-        img = ((1.0 - crop) * 255).astype(np.uint8) if crop.max() <= 1 else crop.astype(np.uint8)
-        img = cv2.resize(img, None, fx=OCR_UPSCALE, fy=OCR_UPSCALE, interpolation=cv2.INTER_CUBIC)
-        img = cv2.copyMakeBorder(img, 12, 12, 12, 12, cv2.BORDER_CONSTANT, value=255)
-        result, _ = self._engine(img)
-        detections = self._parse(result)
-        if not detections:
-            return None, 0.0
-        best = max(detections, key=lambda d: d["score"])
-        return best["value"], best["score"]
-
-
-class NoOCR:
-    name = "none"
-
-    def suggest(self, crop: np.ndarray) -> tuple[int | None, float]:
-        return None, 0.0
-
-    def suggest_image(self, image: np.ndarray) -> list[dict]:
-        return []
-
-    def suggest_boxes(
-        self, image: np.ndarray, boxes: list[Any]
-    ) -> list[tuple[int | None, float]]:
-        return [(None, 0.0)] * len(boxes)
-
-
-def build_ocr(backend: str = "auto") -> DigitOCR:
-    if backend in ("auto", "paddleocr"):
-        try:
-            return PaddleDigitOCR()
-        except Exception as exc:  # pragma: no cover - depends on optional deps
-            if backend == "paddleocr":
-                raise
-            print(f"[ocr] PaddleOCR unavailable ({exc}); falling back to RapidOCR")
-
-    if backend in ("auto", "rapidocr"):
-        try:
-            return RapidDigitOCR()
-        except Exception as exc:  # pragma: no cover - depends on optional deps
-            if backend == "rapidocr":
-                raise RuntimeError(
-                    "RapidOCR is optional; install it with "
-                    "\"python -m pip install -e '.[ab]'\""
-                ) from exc
-            print(f"[ocr] RapidOCR unavailable ({exc}); falling back to no OCR")
-
-    return NoOCR()

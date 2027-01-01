@@ -159,9 +159,9 @@ optional label hints while segmenting.
 2. Match whole-image OCR detections to tokens by IoU; unmatched high-confidence detections
    become recovered tokens where they fall inside a region.
 3. Normalize each crop (32×32, deskewed, contrast-normalized) and cluster by shape.
-4. Run recognizer-only batched crop OCR (PaddleOCR) on tokens still unlabelled. Dense
-   low-resolution batches (median glyph height ≤ 12 px) switch to tight 1–2 px padding and
-   Lanczos upscaling; normal labels use 4 px padding and cubic resampling.
+4. Run recognizer-only batched crop OCR (PaddleOCR) on tokens still unlabelled. Preprocessing
+   is selected per box by glyph height: boxes ≤ 12 px use tight 1–2 px padding and Lanczos
+   upscaling; taller labels use 4 px padding and cubic resampling.
 5. Recover residual labels that never became isolated digit components: find dark-core glyph
    candidates, pair/merge adjacent single-digit tokens, OCR batched probes at high confidence,
    and dedupe to one label per region. Tokens carry `label_source` (`image_ocr`, `crop_ocr`,
@@ -269,7 +269,7 @@ GET    /v1/templates/{id}/{label,outline,export}.png
 
 | Milestone | Scope |
 |---|---|
-| **M0 spike (done)** | Rectification + segmentation + token clustering on 10 synthetic canvases; 10/10 quads, 88/88 regions, 100% cluster purity on labelled tokens. PaddleOCR 3.7 is now the default backend on the pinned Python 3.12 runtime; RapidOCR is retained as an optional A/B backend. |
+| **M0 spike (done)** | Rectification + segmentation + token clustering on 10 synthetic canvases; 10/10 quads, 88/88 regions, 100% cluster purity on labelled tokens. PaddleOCR 3.7 is the OCR backend on the pinned Python 3.12 runtime. |
 | **M1 slice (done)** | Python vertical slice: multipart upload, Postgres-backed async worker, cluster/token/region review, automatic random color assignment, template creation. The Next.js web app (`apps/web`) is the primary UI; see `services/api/README.md`. |
 | **M1 production (done)** | Next.js web app + FastAPI/SQLAlchemy + Postgres/Alembic + Docker Compose; advisory capture gate, single-password auth, optional HTTPS cookie (`PBS_AUTH_COOKIE_SECURE`) |
 | **M2 (weeks 2–3, done)** | Coloring canvas: select-by-number, apply color, fill canvas, clear, progress, persisted fills |
@@ -301,7 +301,7 @@ infra/                 Compose + Caddy
 
 ### Local dev (API + web)
 
-You can use the [`run-local.sh`](run-local.sh) script as an alternative to the manual setup below — it starts the API with the in-process worker, waits for readiness, and then starts the Next.js dev server.
+You can use the [`scripts/run-local.sh`](scripts/run-local.sh) script as an alternative to the manual setup below — it starts the API with the in-process worker, waits for readiness, and then starts the Next.js dev server.
 
 If you prefer the manual approach:
 
@@ -311,8 +311,7 @@ python3.12 -m pip install -e services/worker -e 'services/api[dev]'
 .venv/bin/pbs-api   # http://127.0.0.1:8000
 ```
 
-`PBS_OCR_BACKEND=auto` (default) enables automatic digit parsing (PaddleOCR).
-Use `PBS_OCR_BACKEND=none` for a fast demo where tokens go to manual review.
+Digit parsing runs automatically with PaddleOCR; ambiguous or unreadable tokens go to manual review.
 Run the worker separately with `PBS_WORKER=0 pbs-api` + `pbs-worker`.
 
 ```bash
@@ -346,5 +345,14 @@ Operational details (migrations, startup order, health/readiness checks, local/C
 ### Tests
 
 ```bash
-.venv/bin/python -m pytest services/worker/tests services/api/tests -q
+./scripts/run-tests.sh
+# or: .venv/bin/python -m pytest services/worker/tests services/api/tests -q
+```
+
+The real PaddleOCR integration test is opt-in and skipped by default. Run it
+with cached ONNX models via:
+
+```bash
+./scripts/run-tests.sh --integration
+# equivalently: PBS_RUN_REAL_OCR_TESTS=1 pytest services/worker/tests -q -m integration
 ```

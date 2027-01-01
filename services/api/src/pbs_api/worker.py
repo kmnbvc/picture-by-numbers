@@ -21,20 +21,19 @@ class ScanWorker:
         self,
         database: Database,
         storage: Storage,
-        ocr_backend: str = "auto",
         poll_interval: float = 0.5,
         max_attempts: int = 3,
         *,
+        ocr: Any | None = None,
         sentry_dsn: str = "",
         sentry_environment: str = "",
         sentry_release: str = "",
     ) -> None:
         self.db = database
         self.storage = storage
-        self.ocr_backend = ocr_backend
         self.poll_interval = poll_interval
         self.max_attempts = max_attempts
-        self._ocr: Any = None
+        self._ocr: Any = ocr
         self.sentry_dsn = sentry_dsn
         self.sentry_environment = sentry_environment
         self.sentry_release = sentry_release
@@ -43,9 +42,9 @@ class ScanWorker:
         # Imported lazily so the API process/image does not need worker CV/OCR
         # dependencies when PBS_WORKER=0.
         if self._ocr is None:
-            from pbs_spike.ocr import build_ocr
+            from pbs_spike.ocr import PaddleDigitOCR
 
-            self._ocr = build_ocr(self.ocr_backend)
+            self._ocr = PaddleDigitOCR()
         return self._ocr
 
 
@@ -118,7 +117,7 @@ class ScanWorker:
 
     def run_forever(self, stop_event: threading.Event | None = None) -> None:
         stop = stop_event or threading.Event()
-        logger.info("worker started (ocr=%s)", self.ocr_backend)
+        logger.info("worker started")
         while not stop.is_set():
             try:
                 worked = self.process_one()
@@ -152,7 +151,6 @@ def main() -> None:
     worker = ScanWorker(
         database,
         Storage(settings.storage_root),
-        settings.ocr_backend,
         settings.poll_interval,
         sentry_dsn=settings.sentry_dsn,
         sentry_environment=settings.sentry_environment,
@@ -162,7 +160,6 @@ def main() -> None:
         "worker_ready",
         extra={
             "path": str(settings.data_dir),
-            "ocr_backend": settings.ocr_backend,
             "db_ok": readiness.get("checks", {}).get("db", {}).get("ok"),
             "migrations_ok": readiness.get("checks", {}).get("migrations", {}).get("ok"),
         },

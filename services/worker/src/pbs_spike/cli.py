@@ -14,7 +14,7 @@ from .config import (
     DEFAULT_SEED,
 )
 from .evaluate import aggregate, evaluate_sample, write_report
-from .ocr import build_ocr
+from .ocr import PaddleDigitOCR
 from .pipeline import run_sample
 from .synth import write_dataset
 from .visualize import visualize
@@ -40,7 +40,7 @@ def _run(args: argparse.Namespace) -> None:
     if not gt_paths:
         raise SystemExit(f"no canvas_*.json files in {data}")
 
-    ocr = build_ocr(args.ocr)
+    ocr = PaddleDigitOCR()
     print(f"OCR backend: {ocr.name}")
     metrics = []
     started = time.time()
@@ -102,11 +102,6 @@ def main() -> None:
     run = sub.add_parser("run", help="run rectify/segment/cluster and write a report")
     run.add_argument("--data", default="data/synthetic")
     run.add_argument("--out", default="artifacts")
-    run.add_argument(
-        "--ocr",
-        default="auto",
-        choices=["auto", "paddleocr", "rapidocr", "none"],
-    )
     run.add_argument("--quad-mode", default="auto", choices=["auto", "gt", "detect"])
     run.add_argument("--no-viz", action="store_true")
     run.set_defaults(func=_run)

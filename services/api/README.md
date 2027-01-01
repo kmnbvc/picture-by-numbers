@@ -23,11 +23,8 @@ Start a Postgres (for example the one from `infra/docker-compose.yml`), then:
 ```bash
 export PBS_DATABASE_URL=postgresql+psycopg://pbs:pbs@127.0.0.1:5432/pbs
 
-# API + in-process worker (default OCR backend: PaddleOCR via pbs_spike)
+# API + in-process worker (digit OCR: PaddleOCR via pbs_spike)
 pbs-api
-
-# Fast demo with no OCR (all tokens go to the review bucket)
-PBS_OCR_BACKEND=none pbs-api
 
 # Or run the worker separately from the API
 PBS_WORKER=0 pbs-api
@@ -43,7 +40,6 @@ Environment variables:
 |---|---|---|
 | `PBS_DATABASE_URL` | *(required)* | PostgreSQL connection URL (`postgresql+psycopg://...`) |
 | `PBS_DATA_DIR` | `<repo>/var` | Uploaded/derived files (storage) |
-| `PBS_OCR_BACKEND` | `auto` | `auto` (Paddle → fallback), `paddleocr`, `rapidocr`, or `none` |
 | `PBS_WORKER` | `1` | Start the worker thread inside the API process |
 | `PBS_POLL_INTERVAL` | `0.5` | Worker queue poll interval in seconds |
 | `PBS_MAX_UPLOAD_BYTES` | `26214400` | Upload cap (25 MB) |
@@ -140,8 +136,8 @@ cd services/api && ../../.venv/bin/pytest -q
 
 Tests use [testcontainers](https://testcontainers-python.readthedocs.io/) to
 start a real PostgreSQL container automatically (Docker must be available). The
-smoke test uses a small synthetic canvas and `PBS_OCR_BACKEND=none`, so it does
-not download OCR models.
+API test client injects a lightweight `StubOCR` double, so the smoke tests do
+not download or run OCR models; dedicated worker tests exercise real PaddleOCR.
 
 ## Limitations
 

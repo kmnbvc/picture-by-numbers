@@ -72,9 +72,6 @@ class _FakeCoreOCR:
         self.result = result
         self.boxes = []
 
-    def suggest(self, crop):
-        return None, 0.0
-
     def suggest_image(self, image):
         return []
 

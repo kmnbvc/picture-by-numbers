@@ -12,7 +12,6 @@ Required:
 Common runtime settings (`services/api/src/pbs_api/config.py`):
 
 - `PBS_DATA_DIR` (default: `<repo>/var`) — file storage root (`var/storage/...`)
-- `PBS_OCR_BACKEND` (`auto`|`paddleocr`|`rapidocr`|`none`, default: `auto`)
 - `PBS_WORKER` (`1`/`0`, default: `1`) — run scan worker thread inside the API process
 - `PBS_POLL_INTERVAL` (default: `0.5`)
 - `PBS_MAX_UPLOAD_BYTES` (default: `26214400`, 25 MB) — API upload size cap; requests above this return `413`
@@ -108,9 +107,9 @@ Use `/readyz` for startup/readiness gating.
 
 ## Local development
 
-### `run-local.sh` (recommended)
+### `scripts/run-local.sh` (recommended)
 
-`./run-local.sh`:
+`./scripts/run-local.sh`:
 
 - requires Python 3.12 and Node 20+
 - requires an existing `.venv` (Python 3.12)
@@ -123,7 +122,7 @@ Use `/readyz` for startup/readiness gating.
 
 Logs: `var/api.log`, `var/web.log`.
 
-Set `PBS_KEEP_POSTGRES_ON_EXIT=1` if you want the auto-started Postgres to keep running after `run-local.sh` exits (e.g. to query it between runs). 
+Set `PBS_KEEP_POSTGRES_ON_EXIT=1` if you want the auto-started Postgres to keep running after `scripts/run-local.sh` exits (e.g. to query it between runs).
 Only containers for the dedicated Compose project (`pbs-local` by default) that this script started or adopted from an interrupted earlier run are removed; a Postgres you started yourself is never stopped.
 
 ### Manual (two terminals)

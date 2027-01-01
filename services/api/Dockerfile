@@ -36,5 +36,9 @@ COPY services/api /app/services/api
 RUN pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir -e /app/services/worker -e /app/services/api
 
+# Pre-download and cache the PaddleOCR ONNX detection/recognition models in the
+# image so worker containers start quickly and deterministically offline.
+RUN python -c "from pbs_spike.ocr import PaddleDigitOCR; PaddleDigitOCR()"
+
 ENV PBS_DATA_DIR=/data
 CMD ["python", "-m", "pbs_api.worker"]

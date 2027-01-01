@@ -17,7 +17,6 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
-ab = ["rapidocr-onnxruntime>=1.2.3"]
 
 [project.scripts]
 pbs-spike = "pbs_spike.cli:main"
@@ -35,3 +34,6 @@ where = ["src"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+markers = [
+  "integration: requires PBS_RUN_REAL_OCR_TESTS=1 and cached PaddleOCR ONNX models",
+]

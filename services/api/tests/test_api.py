@@ -158,8 +158,8 @@ class _FakeOCR:
     def suggest_image(self, image):
         return []
 
-    def suggest(self, crop):
-        return 5, 0.95
+    def suggest_boxes(self, image, boxes):
+        return [(5, 0.95) for _ in boxes]
 
 
 def test_ocr_suggestions_seed_confirmed_clusters(client: TestClient):

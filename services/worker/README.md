@@ -13,14 +13,9 @@ Use a 3.12 interpreter to install into a virtualenv or user site:
 python3.12 -m pip install -e '.[dev]'
 ```
 
-The default backend is PaddleOCR 3.7 running on ONNX Runtime. `opencv-contrib-python`
+The OCR backend is PaddleOCR 3.7 running on ONNX Runtime. `opencv-contrib-python`
 is pinned to `4.10.0.84` because `paddlex[ocr-core]` requires that exact version, and
-NumPy is capped at `<2.4` for the same reason. For RapidOCR A/B comparisons, install
-the optional extra:
-
-```bash
-python3.12 -m pip install -e '.[dev,ab]'
-```
+NumPy is capped at `<2.4` for the same reason.
 
 ## Run
 
@@ -32,10 +27,13 @@ pbs-spike synth --out data/synthetic --count 10 --seed 42
 pbs-spike synth --out data/custom --count 2 --regions 40 --colors 30
 
 # 2. run the full pipeline and write artifacts/m0_report.md
-pbs-spike run --data data/synthetic --out artifacts --ocr auto
+pbs-spike run --data data/synthetic --out artifacts
 
-# 3. unit tests
+# 3. unit tests (real PaddleOCR integration test is skipped by default)
 pytest -q
+
+# 4. real PaddleOCR integration test (requires cached ONNX models)
+PBS_RUN_REAL_OCR_TESTS=1 pytest -q -m integration
 ```
 
 Without installation, prefix commands with `PYTHONPATH=src`.
@@ -56,7 +54,7 @@ Outputs:
 | `rectify.py` | preview-gutter / full-frame template / validated Canny quad detection, perspective warp, illumination normalization |
 | `segment.py` | dual-threshold Sauvola binarization, topology-aware line/digit split, border-digit recovery, OCR-hint cleanup, region polygons, RGB-encoded label raster |
 | `recognize.py` | geometric 1–2 digit token grouping, 32×32 crop normalization, shape clustering, whole-image / batched-crop / residual-core OCR assignment |
-| `ocr.py` | pluggable OCR backend (PaddleOCR default; optional RapidOCR for A/B) with batched recognizer-only crop OCR and adaptive dense padding |
+| `ocr.py` | PaddleOCR backend (ONNX Runtime) with whole-image detection, batched recognizer-only crop OCR, and per-box dense padding |
 | `scan.py` | API-friendly scan runner: auto/manual quad, OCR-before-segment hints, artifact writing and serializable result |
 | `evaluate.py` | geometry, segmentation, token, cluster and region-number metrics |
 | `visualize.py` | annotated overlays for eyeballing failures |
@@ -76,12 +74,11 @@ Outputs:
 | Auto label coverage | 0.563 |
 | Region number accuracy (labelled regions) | 1.000 |
 
-### PaddleOCR A/B check
+### PaddleOCR run
 
-A scratch A/B run with PaddleOCR 3.7 on the ONNX engine and crop fallback disabled
+A scratch run with PaddleOCR 3.7 on the ONNX engine and crop fallback disabled
 raised auto label coverage from 0.563 to 0.990 while keeping OCR cluster accuracy at
-1.000. It took ~407 s for 10 canvases versus ~161 s for RapidOCR, so latency remains
-the main tuning target.
+1.000. It took ~407 s for 10 canvases, so latency remains the main tuning target.
 
 Key takeaways (M0 baseline):
 
@@ -113,8 +110,8 @@ Key takeaways (M0 baseline):
   synthetic benchmark keeps its own 2500 px filter for ground-truth matching.
 - **Recognition:** whole-image OCR detections drive segmentation hints and token
   matching; unmatched high-confidence boxes recover missed labels; unread tokens
-  use batched crop OCR (tight 1–2 px padding + Lanczos for dense glyphs whose batch
-  median height is ≤12 px, otherwise 4 px padding + cubic resampling); residual
+  use batched crop OCR (preprocessing chosen per box by height: tight 1–2 px padding +
+  Lanczos for glyphs ≤12 px, otherwise 4 px padding + cubic resampling); residual
   dark-core candidates are paired/grouped, OCR'd in batches at high confidence, and
   deduped per region.
 - **Provenance and review:** tokens record `label_source` (`image_ocr`, `crop_ocr`,
@@ -135,11 +132,9 @@ otherwise `"auto"`) alongside rectification blur/glare/coverage metrics.
   Real-template hardening was validated on a small set of preview images, not a
   labeled 30-photo golden set; different fonts, ink, glare, and wrinkles can still
   produce missed or misread labels.
-- M0 originally ran on Python 3.14, where PaddleOCR wheels were unavailable, so
-  `rapidocr_onnxruntime` was used behind the same `DigitOCR` interface. The worker
-  now pins Python 3.12 and uses PaddleOCR with the ONNX Runtime engine; the
+- The worker pins Python 3.12 and uses PaddleOCR with the ONNX Runtime engine; the
   `paddle_static` engine is avoided because PaddlePaddle wheels require AVX support
-  this host does not have. RapidOCR remains available via the `ab` extra.
+  this host does not have.
 - Geometric 1–2 digit token grouping assumes labels of roughly uniform height;
   very dense or irregular labels may need region/token review.
 - PaddleOCR whole-image plus batched crop recognition is CPU-heavy; full-suite

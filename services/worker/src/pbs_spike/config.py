@@ -70,8 +70,6 @@ SYNTH_MIN_REGION_AREA = 2500
 CROP_SIZE = 32
 CROP_PAD = 3
 
-OCR_UPSCALE = 4
-
 # Batched label-crop recognition. The recognizer expects ~48px-high text
 # lines; labels are cropped straight from the rectified grayscale image and
 # padded to a common fixed width so one batch maps to one recognizer call.
@@ -80,11 +78,11 @@ OCR_CROP_WIDTH = 64
 OCR_CROP_PAD = 4
 OCR_CROP_BATCH = 32
 OCR_CROP_MIN_CONFIDENCE = 0.6
-# Dense low-resolution templates can have ~6-10 px glyphs. A 4px pad then
-# makes the crop mostly blank margin and shrinks the glyph below the OCR
-# recognizer's sweet spot, so switch to tight padding + Lanczos upscaling when
-# the batch's median glyph height is tiny.
-OCR_CROP_DENSE_MEDIAN_HEIGHT = 12
+# Dense low-resolution labels can have ~6-12 px glyphs. A 4px pad then makes
+# the crop mostly blank margin and shrinks the glyph below the OCR recognizer's
+# sweet spot, so boxes at or below this height use tight padding + Lanczos
+# upscaling while taller labels keep standard padding + cubic resampling.
+OCR_CROP_DENSE_HEIGHT = 12
 OCR_CROP_DENSE_PAD = 1
 OCR_CROP_DENSE_MAX_PAD = 2
 OCR_HINT_MIN_SCORE = 0.6

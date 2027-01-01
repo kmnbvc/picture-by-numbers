@@ -16,7 +16,6 @@ set -euo pipefail
 # Notes:
 # - Uses a dedicated compose project name (pbs-verify by default) to avoid
 #   clobbering your normal local stack.
-# - Sets PBS_OCR_BACKEND=none by default for a fast, deterministic e2e run.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
@@ -25,7 +24,6 @@ COMPOSE_FILE="${COMPOSE_FILE:-infra/docker-compose.yml}"
 ENV_FILE="${ENV_FILE:-infra/.env}"
 PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pbs-verify}"
 PORT="${PORT:-8080}"
-PBS_OCR_BACKEND="${PBS_OCR_BACKEND:-none}"
 PBS_AUTH_PASSWORD="${PBS_AUTH_PASSWORD:-}"
 KEEP="${KEEP:-0}"
 CLEAN="${CLEAN:-1}"
@@ -75,9 +73,9 @@ need_cmd curl
 need_cmd python3
 docker compose version >/dev/null 2>&1 || { err "docker compose is not available"; exit 1; }
 
-export PORT PBS_OCR_BACKEND PBS_AUTH_PASSWORD
+export PORT PBS_AUTH_PASSWORD
 
-log "Config: project=$PROJECT_NAME port=$PORT ocr_backend=$PBS_OCR_BACKEND auth=$([[ -n "$PBS_AUTH_PASSWORD" ]] && echo enabled || echo disabled)"
+log "Config: project=$PROJECT_NAME port=$PORT auth=$([[ -n "$PBS_AUTH_PASSWORD" ]] && echo enabled || echo disabled)"
 
 log "Starting docker compose stack..."
 if [[ "$NO_BUILD" == "1" ]]; then

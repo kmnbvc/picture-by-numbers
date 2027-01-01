@@ -515,9 +515,6 @@ def recover_core_labels(
     through the crop recognizer and rejected unless confidence is high and a
     valid free region owns the token.
     """
-    suggest_boxes = getattr(ocr, "suggest_boxes", None)
-    if not callable(suggest_boxes):
-        return tokens
     candidates, glyph_boxes = _core_label_candidates(
         gray, segmentation, detections, tokens
     )
@@ -613,7 +610,7 @@ def recover_core_labels(
     if not probes:
         return tokens
 
-    results = suggest_boxes(gray, probes)
+    results = ocr.suggest_boxes(gray, probes)
     best_by_region: dict[int, tuple[float, int, dict]] = {}
     for candidate, (suggestion, confidence) in zip(metas, results):
         if suggestion is None or confidence < CORE_CANDIDATE_MIN_CONFIDENCE:
@@ -775,11 +772,7 @@ def recognize(
         # Run rec-only crop OCR in batches for tokens whole-image OCR missed.
         pending = [t for t in tokens if t.suggestion is None]
         if pending:
-            suggest_boxes = getattr(ocr, "suggest_boxes", None)
-            if callable(suggest_boxes):
-                results = suggest_boxes(gray, [t.bbox for t in pending])
-            else:
-                results = [ocr.suggest(t.crop) for t in pending]
+            results = ocr.suggest_boxes(gray, [t.bbox for t in pending])
             for token, (suggestion, confidence) in zip(pending, results):
                 if suggestion is None or confidence < OCR_CROP_MIN_CONFIDENCE:
                     continue

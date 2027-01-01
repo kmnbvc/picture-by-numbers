@@ -125,11 +125,11 @@ photo
    - Remove `ocr_backend` from `Settings` and `Settings.from_env()`.
    - Update `ScanWorker.__init__(..., ocr: Any | None = None)`: if `self._ocr is None`, lazily instantiate `PaddleDigitOCR()`.
    - Remove `"ocr_backend"` from `observability.py` structured log whitelist and startup log extras in `app.py` / `worker.py`.
-4. **Docker, scripts, and docs (`services/api/Dockerfile`, `infra/docker-compose.yml`, `infra/.env.example`, `scripts/verify-docker-compose.sh`, `run-local.sh`, `README.md`, `docs/migrations-and-startup.md`, `services/api/README.md`, `services/worker/README.md`):**
+4. **Docker, scripts, and docs (`services/api/Dockerfile`, `infra/docker-compose.yml`, `infra/.env.example`, `scripts/verify-docker-compose.sh`, `scripts/run-local.sh`, `README.md`, `docs/migrations-and-startup.md`, `services/api/README.md`, `services/worker/README.md`):**
    - Remove all `PBS_OCR_BACKEND` environment variables and documentation references.
    - In `services/api/Dockerfile` (`target: worker`), add a build-time warmup step (`python -c "from pbs_spike.ocr import PaddleDigitOCR; PaddleDigitOCR()"`) so the ONNX detection and recognition models are baked into the worker image and never downloaded at container startup.
 5. **Update test fixtures (`services/api/tests/conftest.py`, `services/api/tests/test_config.py`, `services/worker/tests/test_ocr.py`, `test_scan.py`, `test_pipeline.py`):**
-   - Inject a lightweight test double (`StubOCR` returning `[]` / `(None, 0.0)`) into `client.app.state.worker._ocr` in `services/api/tests/conftest.py` (and `test_scan.py` / `test_pipeline.py` unit tests) so existing `cluster 0` manual-review API tests remain fast (< 3 s) and deterministic, and add dedicated integration tests exercising real `PaddleDigitOCR`.
+   - Inject a lightweight test double (`StubOCR` returning `[]` / `(None, 0.0)`) into `client.app.state.worker._ocr` in `services/api/tests/conftest.py` (and `test_scan.py` / `test_pipeline.py` unit tests) so existing `cluster 0` manual-review API tests remain fast (< 3 s) and deterministic, and add dedicated integration tests exercising real `PaddleDigitOCR` (marked `integration` and gated by `PBS_RUN_REAL_OCR_TESTS=1`, skipping only when the ONNX model cache is absent).
 
 ---
 
@@ -254,14 +254,14 @@ Refactor `segment(rectified, min_region_area=MIN_REGION_AREA, *, min_region_dim=
 ## 4. Checklist for Implementation
 
 ### Phase A — Drop `PBS_OCR_BACKEND` & Standardize on PaddleOCR
-- [ ] Remove `RapidDigitOCR`, `build_ocr()` backend branching, and dead `.suggest(crop)` from `services/worker/src/pbs_spike/ocr.py`.
-- [ ] Preserve `rec_polys` as `"poly"` in `PaddleDigitOCR.suggest_image()` detections alongside `"bbox"`, `"text"`, `"value"`, `"score"`.
-- [ ] Split `PaddleDigitOCR.suggest_boxes()` crops per-box/sub-batch by glyph height (`<= 12 px` dense tight-pad + Lanczos vs. `> 12 px` standard pad + cubic) so multi-scale canvases get optimal preprocessing at every font size.
-- [ ] Remove `ab = ["rapidocr-onnxruntime>=1.2.3"]` from `services/worker/pyproject.toml` and `--ocr` choices from `services/worker/src/pbs_spike/cli.py`.
-- [ ] Remove `PBS_OCR_BACKEND` / `ocr_backend` from `services/api/src/pbs_api/{config,app,worker,observability}.py` while keeping optional `ocr` dependency injection on `ScanWorker` for tests.
-- [ ] Pre-cache PaddleOCR ONNX weights in `services/api/Dockerfile` (`target: worker`) during image build.
-- [ ] Remove `PBS_OCR_BACKEND` from `infra/docker-compose.yml`, `infra/.env.example`, `scripts/verify-docker-compose.sh`, `run-local.sh`, `README.md`, `docs/migrations-and-startup.md`, `services/api/README.md`, and `services/worker/README.md`.
-- [ ] Update `services/api/tests/{conftest,test_config}.py` and `services/worker/tests/{test_ocr,test_scan,test_pipeline}.py` to use injected `StubOCR` where fast unlabelled-token behavior is tested.
+- [x] Remove `RapidDigitOCR`, `build_ocr()` backend branching, and dead `.suggest(crop)` from `services/worker/src/pbs_spike/ocr.py`.
+- [x] Preserve `rec_polys` as `"poly"` in `PaddleDigitOCR.suggest_image()` detections alongside `"bbox"`, `"text"`, `"value"`, `"score"`.
+- [x] Split `PaddleDigitOCR.suggest_boxes()` crops per-box/sub-batch by glyph height (`<= 12 px` dense tight-pad + Lanczos vs. `> 12 px` standard pad + cubic) so multi-scale canvases get optimal preprocessing at every font size.
+- [x] Remove `ab = ["rapidocr-onnxruntime>=1.2.3"]` from `services/worker/pyproject.toml` and `--ocr` choices from `services/worker/src/pbs_spike/cli.py`.
+- [x] Remove `PBS_OCR_BACKEND` / `ocr_backend` from `services/api/src/pbs_api/{config,app,worker,observability}.py` while keeping optional `ocr` dependency injection on `ScanWorker` for tests.
+- [x] Pre-cache PaddleOCR ONNX weights in `services/api/Dockerfile` (`target: worker`) during image build.
+- [x] Remove `PBS_OCR_BACKEND` from `infra/docker-compose.yml`, `infra/.env.example`, `scripts/verify-docker-compose.sh`, `scripts/run-local.sh`, `README.md`, `docs/migrations-and-startup.md`, `services/api/README.md`, and `services/worker/README.md`.
+- [x] Update `services/api/tests/{conftest,test_config}.py` and `services/worker/tests/{test_ocr,test_scan,test_pipeline}.py` to use injected `StubOCR` where fast unlabelled-token behavior is tested.
 
 ### Phase B — Aspect-Preserving & Non-Destructive Rectification
 - [ ] Update `scan.py:_canonical_size()` to preserve the detected quad's true aspect ratio (keeping native `(w, h)` when `quad` is already the full axis-aligned frame at reasonable resolution).
