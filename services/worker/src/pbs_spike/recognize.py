@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
+from skimage.filters import threshold_sauvola
 from sklearn.cluster import AgglomerativeClustering
 from sklearn.decomposition import PCA
 
@@ -33,17 +35,53 @@ from .config import (
     CROP_PAD,
     CROP_SIZE,
     DARK_CORE_BG_FRAC,
+    GLYPH_CANDIDATE_MAX_ASPECT,
+    GLYPH_CANDIDATE_MAX_AREA,
+    GLYPH_CANDIDATE_MAX_H,
+    GLYPH_CANDIDATE_MAX_W,
+    GLYPH_CANDIDATE_MIN_AREA,
+    GLYPH_CANDIDATE_MIN_ASPECT,
+    GLYPH_CANDIDATE_MIN_EXTENT,
+    GLYPH_CANDIDATE_MIN_H,
+    GLYPH_CANDIDATE_MIN_W,
+    INK_LOCAL_CONTRAST,
     MAX_NUMBERS,
+    MIN_REGION_AREA,
+    OCR_CANDIDATE_MATCH_IOU,
     OCR_CROP_MIN_CONFIDENCE,
     OCR_HINT_MIN_SCORE,
+    OCR_OUTLINE_MIN_CONFIDENCE,
+    OCR_PARTIAL_SPAN_RATIO,
+    OCR_TOKEN_MERGE_CONTAINMENT,
+    OCR_TOKEN_MERGE_IOU,
+    SAUVOLA_K,
+    SAUVOLA_STRONG_K,
+    SAUVOLA_WINDOW,
     TOKEN_EPS,
     TOKEN_MAX_DIGITS,
     TOKEN_MAX_DY_RATIO,
     TOKEN_MAX_GAP_RATIO,
+    TWO_TONE_DARK_CORE_FRAC,
+    TWO_TONE_DARK_MAX_AREA,
+    TWO_TONE_MAX_INK_RATIO,
+    TWO_TONE_MIN_MESH_AREA,
+    TWO_TONE_PROBE_FRAC,
 )
 from .geometry import box_iou
 from .ocr import DigitOCR
-from .segment import Region
+
+# The helpers imported below are shared pipeline primitives rather than
+# module-private details: parse_numbers must estimate the same paper
+# background rectification uses and reproduce the standalone segmentation's
+# ink topology before any regions exist. Treat their signatures as shared
+# API when rectify.py or segment.py is reworked.
+from .rectify import _estimate_background
+from .segment import (
+    Region,
+    _classify_dark,
+    _free_neighbor_counts,
+    _separate_border_digits,
+)
 
 
 @dataclass
@@ -60,6 +98,40 @@ class Token:
     suggestion: int | None = None
     suggestion_confidence: float = 0.0
     label_source: str = ""
+    poly: list[list[float]] | None = None
+    glyph_count: int = 0
+    glyph_boxes: list[list[int]] = field(default_factory=list)
+    neighbor_count: int = 0
+    touches_outline: bool = False
+
+    @property
+    def isolated(self) -> bool:
+        """True when the token sits inside a single region, off the outline."""
+        return self.neighbor_count == 1 and not self.touches_outline
+
+
+@dataclass
+class ParsedNumbers:
+    """Stage 2 output consumed by segmentation and region assignment."""
+
+    tokens: list[Token] = field(default_factory=list)
+    weak_ink_mask: np.ndarray | None = None
+    dark_core_mask: np.ndarray | None = None
+    border_mask: np.ndarray | None = None
+    two_tone: bool = False
+    background: float = 0.0
+    glyph_boxes: list[list[int]] = field(default_factory=list)
+
+    @property
+    def line_mask(self) -> np.ndarray | None:
+        """Preliminary border network used as a pairing barrier.
+
+        The classified line mask is unioned into the faint-border halo mask
+        so this carries the actual border lines on single-tone canvases,
+        where every border pixel passes the strong-ink core threshold and
+        the halo-only mask would be nearly empty.
+        """
+        return self.border_mask
 
 
 def _has_line_barrier(
@@ -468,10 +540,13 @@ def _has_adjacent_glyph(
     box: list[int],
     probe_box: list[int],
     glyph_boxes: list[list[int]],
+    *,
+    line_mask: np.ndarray | None = None,
 ) -> bool:
     """Return True if another glyph-like core sits next to a solo candidate."""
     x0, y0, x1, y1 = [float(v) for v in box]
     width, height = max(x1 - x0, 1.0), max(y1 - y0, 1.0)
+    box_center = np.array([(x0 + x1) / 2.0, (y0 + y1) / 2.0], dtype=np.float32)
     for raw in glyph_boxes:
         nx0, ny0, nx1, ny1 = [float(v) for v in raw]
         if nx0 == x0 and ny0 == y0 and nx1 == x1 and ny1 == y1:
@@ -495,6 +570,10 @@ def _has_adjacent_glyph(
         avg_h = (height + nh) / 2.0
         if gap < -0.2 * min(width, nw) or gap > 0.7 * avg_h:
             continue
+        if line_mask is not None:
+            neighbor_center = np.array([ncx, ncy], dtype=np.float32)
+            if _has_line_barrier(line_mask, box_center, neighbor_center):
+                continue
         return True
     return False
 
@@ -654,6 +733,627 @@ def recover_core_labels(
     for idx, token in enumerate(tokens):
         token.token_id = idx
     return tokens
+
+
+def _to_gray(image: np.ndarray) -> np.ndarray:
+    if image.ndim == 3:
+        return cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    return image
+
+
+def _sauvola_window(shape: tuple[int, ...]) -> int:
+    limit = min(shape[:2])
+    if limit <= 1:
+        return 3
+    window = SAUVOLA_WINDOW
+    if window > limit:
+        window = limit if limit % 2 == 1 else limit - 1
+    return max(3, window)
+
+
+def _dilate_bool(mask: np.ndarray, size: int = 3) -> np.ndarray:
+    if not mask.any():
+        return np.zeros_like(mask, dtype=bool)
+    kernel = np.ones((size, size), dtype=np.uint8)
+    return cv2.dilate(mask.astype(np.uint8), kernel) > 0
+
+
+def _weak_ink_mask(gray: np.ndarray, bg: np.ndarray) -> np.ndarray:
+    window = _sauvola_window(gray.shape)
+    threshold = threshold_sauvola(gray, window_size=window, k=SAUVOLA_K)
+    contrast = bg - gray.astype(np.float32)
+    return (gray < threshold) | (contrast >= INK_LOCAL_CONTRAST)
+
+
+def _detect_two_tone(gray: np.ndarray, bg: np.ndarray, weak: np.ndarray) -> bool:
+    # ``weak`` already contains every pixel with local background contrast,
+    # so it is the complete ink population for the ratio tests below.
+    ink_pixels = int(np.count_nonzero(weak))
+    if ink_pixels < 16:
+        return False
+
+    probe = (gray.astype(np.float32) < bg * TWO_TONE_PROBE_FRAC) & weak
+    n_dark, _, dark_stats, _ = cv2.connectedComponentsWithStats(
+        probe.astype(np.uint8), connectivity=8
+    )
+    if n_dark <= 1:
+        return False
+    dark_areas = dark_stats[1:, cv2.CC_STAT_AREA]
+    if dark_areas.size == 0:
+        return False
+    dark_max = int(dark_areas.max())
+    dark_pixels = int(dark_areas.sum())
+
+    n_weak, _, weak_stats, _ = cv2.connectedComponentsWithStats(
+        weak.astype(np.uint8), connectivity=8
+    )
+    if n_weak <= 1:
+        return False
+    weak_max = int(weak_stats[1:, cv2.CC_STAT_AREA].max())
+    return bool(
+        dark_max <= TWO_TONE_DARK_MAX_AREA
+        and weak_max >= TWO_TONE_MIN_MESH_AREA
+        and dark_pixels <= TWO_TONE_MAX_INK_RATIO * ink_pixels
+    )
+
+
+def _dark_core_mask(
+    gray: np.ndarray, bg: np.ndarray, weak: np.ndarray, two_tone: bool
+) -> np.ndarray:
+    gray_f = gray.astype(np.float32)
+    if two_tone:
+        core = (gray_f < bg * TWO_TONE_DARK_CORE_FRAC) & weak
+        return core
+
+    window = _sauvola_window(gray.shape)
+    strong_k = max(SAUVOLA_STRONG_K, SAUVOLA_K * 2.5)
+    strong_threshold = threshold_sauvola(gray, window_size=window, k=strong_k)
+    core = ((gray < strong_threshold) | (gray_f < bg * 0.82)) & weak
+    if not core.any():
+        # Extremely faint single-tone ink: fall back to the weak mask so
+        # isolated-component detection still has a strong-ink layer to test.
+        core = weak.copy()
+    return core
+
+
+def _weak_topology(
+    weak: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    dark = weak.astype(np.uint8)
+    n_dark, labels, stats, _ = cv2.connectedComponentsWithStats(
+        dark, connectivity=8
+    )
+    neighbor_counts = np.zeros(n_dark, dtype=np.int64)
+    if n_dark <= 1:
+        return labels, stats, neighbor_counts
+    free = (dark == 0).astype(np.uint8)
+    n_free, free_labels, free_stats, _ = cv2.connectedComponentsWithStats(
+        free, connectivity=4
+    )
+    if n_free <= 1:
+        return labels, stats, neighbor_counts
+    neighbor_counts = _free_neighbor_counts(
+        labels, free_labels, stats, free_stats, n_dark, n_free, MIN_REGION_AREA
+    )
+    return labels, stats, neighbor_counts
+
+
+def _label_topology(
+    weak_label: int,
+    glyph_area: int,
+    glyph_w: int,
+    glyph_h: int,
+    weak_stats: np.ndarray,
+    neighbor_counts: np.ndarray,
+) -> tuple[int, bool]:
+    if (
+        weak_label <= 0
+        or weak_label >= len(weak_stats)
+        or glyph_area <= 0
+    ):
+        return 0, False
+    wa = int(weak_stats[weak_label, cv2.CC_STAT_AREA])
+    ww = int(weak_stats[weak_label, cv2.CC_STAT_WIDTH])
+    wh = int(weak_stats[weak_label, cv2.CC_STAT_HEIGHT])
+    growth = max(ww - glyph_w, wh - glyph_h)
+    touches_outline = bool(growth > 4 or wa > 4 * glyph_area + 50)
+    return int(neighbor_counts[weak_label]), touches_outline
+
+
+def _source_b_glyphs(
+    dark_core: np.ndarray,
+    weak_labels: np.ndarray,
+    weak_stats: np.ndarray,
+    neighbor_counts: np.ndarray,
+) -> list[dict]:
+    """Extract multi-scale glyph cores from the dark-core mask."""
+    n_core, labels, stats, centroids = cv2.connectedComponentsWithStats(
+        dark_core.astype(np.uint8), connectivity=8
+    )
+    glyphs: list[dict] = []
+    for idx in range(1, n_core):
+        x, y, bw, bh, area = [int(v) for v in stats[idx]]
+        if not (GLYPH_CANDIDATE_MIN_AREA <= area <= GLYPH_CANDIDATE_MAX_AREA):
+            continue
+        if not (GLYPH_CANDIDATE_MIN_H <= bh <= GLYPH_CANDIDATE_MAX_H):
+            continue
+        if not (GLYPH_CANDIDATE_MIN_W <= bw <= GLYPH_CANDIDATE_MAX_W):
+            continue
+        aspect = bw / max(bh, 1)
+        if aspect > GLYPH_CANDIDATE_MAX_ASPECT:
+            continue
+        if bw > GLYPH_CANDIDATE_MIN_W and aspect < GLYPH_CANDIDATE_MIN_ASPECT:
+            # Minimum-width components (sparse ``1`` stems) are exempt from
+            # the aspect floor: 1-px cores can be far taller than the floor
+            # allows, while wider components that elongated are border-line
+            # fragments and stay rejected.
+            continue
+        if area / max(bw * bh, 1) < GLYPH_CANDIDATE_MIN_EXTENT:
+            continue
+        sub_core = labels[y : y + bh, x : x + bw]
+        sub_weak = weak_labels[y : y + bh, x : x + bw]
+        values = sub_weak[sub_core == idx]
+        values = values[values > 0]
+        weak_label = int(np.bincount(values).argmax()) if values.size else 0
+        neighbor_count, touches_outline = _label_topology(
+            weak_label, area, bw, bh, weak_stats, neighbor_counts
+        )
+        glyphs.append(
+            {
+                "bbox": [x, y, x + bw, y + bh],
+                "centroid": centroids[idx].astype(np.float32),
+                "area": area,
+                "neighbor_count": neighbor_count,
+                "touches_outline": touches_outline,
+            }
+        )
+    return glyphs
+
+
+def _source_c_glyphs(
+    weak: np.ndarray,
+    dark_core: np.ndarray,
+    weak_labels: np.ndarray,
+    weak_stats: np.ndarray,
+    neighbor_counts: np.ndarray,
+) -> tuple[list[dict], np.ndarray]:
+    """Topological isolated glyphs, including outer-margin border splits."""
+    dark_u8 = weak.astype(np.uint8)
+    strong_u8 = dark_core.astype(np.uint8)
+    split = _classify_dark(dark_u8, strong_u8, MIN_REGION_AREA)
+    line_mask, digit_mask, digits = _separate_border_digits(
+        dark_u8, strong_u8, split, MIN_REGION_AREA
+    )
+    glyphs: list[dict] = []
+    for digit in digits:
+        bx0, by0, bx1, by1 = [int(round(float(v))) for v in digit["bbox"]]
+        bx0 = max(0, min(weak.shape[1], bx0))
+        by0 = max(0, min(weak.shape[0], by0))
+        bx1 = max(bx0, min(weak.shape[1], bx1))
+        by1 = max(by0, min(weak.shape[0], by1))
+        if bx1 <= bx0 or by1 <= by0:
+            continue
+        sub_digit = digit_mask[by0:by1, bx0:bx1] > 0
+        sub_weak = weak_labels[by0:by1, bx0:bx1]
+        values = sub_weak[sub_digit]
+        if values.size == 0:
+            values = sub_weak.reshape(-1)
+        values = values[values > 0]
+        weak_label = int(np.bincount(values).argmax()) if values.size else 0
+        area = int(digit.get("area", np.count_nonzero(sub_digit)))
+        neighbor_count, touches_outline = _label_topology(
+            weak_label,
+            max(area, 1),
+            bx1 - bx0,
+            by1 - by0,
+            weak_stats,
+            neighbor_counts,
+        )
+        glyphs.append(
+            {
+                "bbox": [bx0, by0, bx1, by1],
+                "centroid": np.asarray(digit["centroid"], dtype=np.float32),
+                "area": area,
+                "neighbor_count": neighbor_count,
+                "touches_outline": touches_outline,
+            }
+        )
+    return glyphs, line_mask
+
+
+def _group_with_metadata(glyphs: list[dict], barrier: np.ndarray) -> list[Token]:
+    if not glyphs:
+        return []
+    tokens = group_tokens(
+        glyphs, line_mask=barrier.astype(np.uint8) * 255 if barrier is not None else None
+    )
+    for token in tokens:
+        pieces = [glyphs[i] for i in token.components]
+        token.glyph_count = len(pieces)
+        token.glyph_boxes = [list(piece["bbox"]) for piece in pieces]
+        token.neighbor_count = max(
+            (int(piece.get("neighbor_count", 0)) for piece in pieces), default=0
+        )
+        token.touches_outline = any(
+            bool(piece.get("touches_outline", False)) for piece in pieces
+        )
+    return tokens
+
+
+def _detection_digits(detection: dict) -> int | None:
+    value = detection.get("value")
+    if value is not None:
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+    text = re.sub(r"\D", "", str(detection.get("text", "")))
+    if not text:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return None
+
+
+def _source_a_tokens(
+    detections: list[dict],
+    weak_labels: np.ndarray,
+    weak_stats: np.ndarray,
+    neighbor_counts: np.ndarray,
+    dark_core: np.ndarray,
+) -> list[Token]:
+    tokens: list[Token] = []
+    height, width = weak_labels.shape
+    for det in detections:
+        try:
+            score = float(det.get("score", 0.0))
+        except (TypeError, ValueError):
+            continue
+        if score < OCR_HINT_MIN_SCORE:
+            continue
+        value = _detection_digits(det)
+        if value is None or not 1 <= value <= MAX_NUMBERS:
+            continue
+        try:
+            raw_bbox = det["bbox"]
+            x0, y0, x1, y1 = [float(v) for v in raw_bbox[:4]]
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
+            continue
+        x0 = max(0.0, min(float(width), x0))
+        y0 = max(0.0, min(float(height), y0))
+        x1 = max(0.0, min(float(width), x1))
+        y1 = max(0.0, min(float(height), y1))
+        if x1 - x0 < 2 or y1 - y0 < 2:
+            continue
+        bbox = [
+            int(round(x0)),
+            int(round(y0)),
+            int(round(x1)),
+            int(round(y1)),
+        ]
+        poly_raw = det.get("poly")
+        poly: list[list[float]] | None = None
+        if poly_raw is not None:
+            try:
+                points = np.asarray(poly_raw, dtype=np.float32).reshape(4, 2)
+                if np.all(np.isfinite(points)):
+                    poly = [[float(px), float(py)] for px, py in points]
+            except (TypeError, ValueError):
+                poly = None
+        if poly is None:
+            poly = [
+                [float(x0), float(y0)],
+                [float(x1), float(y0)],
+                [float(x1), float(y1)],
+                [float(x0), float(y1)],
+            ]
+
+        bx0, by0, bx1, by1 = bbox
+        sub_core = dark_core[by0:by1, bx0:bx1]
+        sub_weak = weak_labels[by0:by1, bx0:bx1]
+        values = sub_weak[sub_core]
+        if values.size == 0:
+            values = sub_weak.reshape(-1)
+        values = values[values > 0]
+        weak_label = int(np.bincount(values).argmax()) if values.size else 0
+        glyph_area = int(np.count_nonzero(sub_core)) or max(
+            1, int(round(0.35 * (bx1 - bx0) * (by1 - by0)))
+        )
+        neighbor_count, touches_outline = _label_topology(
+            weak_label,
+            glyph_area,
+            bx1 - bx0,
+            by1 - by0,
+            weak_stats,
+            neighbor_counts,
+        )
+        tokens.append(
+            Token(
+                token_id=0,
+                bbox=bbox,
+                centroid=np.array(
+                    [(x0 + x1) / 2.0, (y0 + y1) / 2.0], dtype=np.float32
+                ),
+                suggestion=value,
+                suggestion_confidence=score,
+                label_source="image_ocr",
+                poly=poly,
+                glyph_count=2 if value >= 10 else 1,
+                glyph_boxes=[bbox],
+                neighbor_count=neighbor_count,
+                touches_outline=touches_outline,
+            )
+        )
+    return tokens
+
+
+def _box_containment(a: list[int] | np.ndarray, b: list[int] | np.ndarray) -> float:
+    ax0, ay0, ax1, ay1 = [float(v) for v in a]
+    bx0, by0, bx1, by1 = [float(v) for v in b]
+    iw = max(0.0, min(ax1, bx1) - max(ax0, bx0))
+    ih = max(0.0, min(ay1, by1) - max(ay0, by0))
+    inter = iw * ih
+    if inter <= 0:
+        return 0.0
+    area_a = max(0.0, ax1 - ax0) * max(0.0, ay1 - ay0)
+    area_b = max(0.0, bx1 - bx0) * max(0.0, by1 - by0)
+    smaller = min(area_a, area_b)
+    return inter / smaller if smaller > 0 else 0.0
+
+
+def _boxes_overlap(a: list[int] | np.ndarray, b: list[int] | np.ndarray) -> bool:
+    iou = box_iou(
+        np.asarray(a, dtype=np.float32), np.asarray(b, dtype=np.float32)
+    )
+    if iou >= OCR_TOKEN_MERGE_IOU:
+        return True
+    return _box_containment(a, b) >= OCR_TOKEN_MERGE_CONTAINMENT
+
+
+def _source_covers_candidate(
+    source_bbox: list[int] | np.ndarray, token_bbox: list[int] | np.ndarray
+) -> bool:
+    """Return True when a whole-image detection read a candidate's full extent.
+
+    IoU alone cannot tell a detection that covers the candidate from a
+    per-glyph detection nested inside a wider candidate box. The latter saw
+    only a fraction of the glyphs (one digit of a two-digit label), so it
+    must not suppress reading the full candidate box.
+    """
+    if (
+        box_iou(
+            np.asarray(source_bbox, dtype=np.float32),
+            np.asarray(token_bbox, dtype=np.float32),
+        )
+        < OCR_CANDIDATE_MATCH_IOU
+    ):
+        return False
+    sx0, _sy0, sx1, _sy1 = [float(v) for v in source_bbox]
+    tx0, _ty0, tx1, _ty1 = [float(v) for v in token_bbox]
+    if (
+        sx0 >= tx0 - 1
+        and sx1 <= tx1 + 1
+        and (tx1 - tx0) > OCR_PARTIAL_SPAN_RATIO * (sx1 - sx0)
+    ):
+        return False
+    return True
+
+
+def _token_sort_key(token: Token) -> tuple:
+    has_suggestion = token.suggestion is not None
+    value = int(token.suggestion) if token.suggestion is not None else 0
+    confidence = float(token.suggestion_confidence) if has_suggestion else -1.0
+    geometry_two = token.glyph_count >= 2 or len(token.glyph_boxes) > 1
+    prefers_two = int(has_suggestion and value >= 10 and (geometry_two or token.label_source == "image_ocr"))
+    isolated = int(token.neighbor_count == 1 and not token.touches_outline)
+    return (
+        int(has_suggestion),
+        prefers_two,
+        confidence,
+        isolated,
+        token.glyph_count,
+        token.bbox[2] - token.bbox[0],
+        token.bbox[3] - token.bbox[1],
+    )
+
+
+def _merge_tokens(tokens: list[Token]) -> list[Token]:
+    ordered = sorted(tokens, key=_token_sort_key, reverse=True)
+    selected: list[Token] = []
+    for token in ordered:
+        overlaps = [
+            winner
+            for winner in selected
+            if _boxes_overlap(token.bbox, winner.bbox)
+        ]
+        if not overlaps:
+            selected.append(token)
+            continue
+        # Keep richer geometry metadata from a dropped overlapping candidate
+        # (for example a paired dark-core box merged into a whole-image box).
+        # When a confirmed single-digit read absorbs a two-glyph geometry the
+        # surviving token is a partial read (the two-digit crop attempt
+        # failed); the adoption still stands so every glyph gets erased, and
+        # per-region token deduplication can outvote the label later when a
+        # better read exists.
+        winner = overlaps[0]
+        if token.glyph_count > winner.glyph_count:
+            winner.glyph_count = token.glyph_count
+            if token.glyph_boxes:
+                winner.glyph_boxes = token.glyph_boxes
+        if token.suggestion is None and winner.suggestion is not None:
+            # The unread candidate's tight box resolves the glyph's own weak
+            # component better than the detection box: OCR boxes pad past
+            # the glyph, and on single-tone canvases that padding is full of
+            # dark-core outline pixels that swing the majority weak label
+            # to the mesh and mark interior labels as outline-connected.
+            # Trust the candidate's topology flags when the two disagree.
+            winner.neighbor_count = token.neighbor_count
+            winner.touches_outline = token.touches_outline
+    return selected
+
+
+def parse_numbers(gray: np.ndarray, ocr: DigitOCR) -> ParsedNumbers:
+    """Detect and recognize printed number labels before segmentation.
+
+    Combines whole-image OCR with multi-scale dark-core components (two-tone
+    templates) and topological isolated components (single-tone templates and
+    unread interior fallback), then reads uncertain candidates in one batched
+    recognizer-only pass and spatially deduplicates the results.
+    """
+    gray = _to_gray(gray)
+    bg = _estimate_background(gray)
+    weak = _weak_ink_mask(gray, bg)
+    two_tone = _detect_two_tone(gray, bg, weak)
+    dark_core = _dark_core_mask(gray, bg, weak, two_tone)
+    border_mask = weak & ~_dilate_bool(dark_core, 3)
+
+    weak_labels, weak_stats, neighbor_counts = _weak_topology(weak)
+
+    source_a = _source_a_tokens(
+        ocr.suggest_image(gray),
+        weak_labels,
+        weak_stats,
+        neighbor_counts,
+        dark_core,
+    )
+
+    source_b_tokens: list[Token] = []
+    source_b_glyphs: list[dict] = []
+    if two_tone:
+        source_b_glyphs = _source_b_glyphs(
+            dark_core, weak_labels, weak_stats, neighbor_counts
+        )
+        source_b_tokens = _group_with_metadata(source_b_glyphs, border_mask)
+
+    source_c_glyphs, source_c_line_mask = _source_c_glyphs(
+        weak, dark_core, weak_labels, weak_stats, neighbor_counts
+    )
+    source_c_tokens = _group_with_metadata(source_c_glyphs, source_c_line_mask)
+
+    # On single-tone canvases every border pixel also passes the strong-ink
+    # core threshold, so ``border_mask`` shrinks to a near-empty halo ring
+    # around the lines. Unioning in the classified line mask keeps the
+    # stored border network complete in both ink regimes; digit glyphs stay
+    # out of it because the classifier already excluded them.
+    border_network = border_mask | (source_c_line_mask > 0)
+
+    all_glyphs = source_b_glyphs + source_c_glyphs
+    all_glyph_boxes = [list(glyph["bbox"]) for glyph in all_glyphs]
+    sibling_glyph_boxes: list[list[int]] = []
+    for glyph in all_glyphs:
+        gx0, gy0, gx1, gy1 = glyph["bbox"]
+        gw = max(int(gx1) - int(gx0), 1)
+        gh = max(int(gy1) - int(gy0), 1)
+        if glyph.get("touches_outline") and (
+            gh >= 4 * gw or gw >= 4 * gh
+        ):
+            # Dark border-line fragments are not sibling digits.
+            continue
+        sibling_glyph_boxes.append(list(glyph["bbox"]))
+
+    token_source: dict[int, str] = {}
+    for token in source_b_tokens:
+        token_source[id(token)] = "core_ocr"
+    for token in source_c_tokens:
+        token_source[id(token)] = "crop_ocr"
+
+    candidate_tokens = source_b_tokens + source_c_tokens
+    # Both unioned masks are subsets of the weak ink mask, so border_network
+    # is already the barrier ink; re-intersecting with ``weak`` is a no-op.
+    pairing_barrier = border_network
+
+    probe_tokens: list[Token] = []
+    for token in candidate_tokens:
+        matched_a = any(
+            _source_covers_candidate(source.bbox, token.bbox)
+            for source in source_a
+        )
+        if not matched_a:
+            probe_tokens.append(token)
+
+    drop_ids: set[int] = set()
+    if probe_tokens:
+        results = ocr.suggest_boxes(gray, [token.bbox for token in probe_tokens])
+        for token, result in zip(probe_tokens, results):
+            if result is None:
+                continue
+            try:
+                suggestion, raw_confidence = result
+                confidence = float(raw_confidence)
+            except (TypeError, ValueError):
+                continue
+            if suggestion is None or not math.isfinite(confidence):
+                continue
+            try:
+                value = int(suggestion)
+            except (TypeError, ValueError):
+                continue
+            if not 1 <= value <= MAX_NUMBERS:
+                continue
+            min_confidence = (
+                OCR_OUTLINE_MIN_CONFIDENCE
+                if token.touches_outline
+                else OCR_CROP_MIN_CONFIDENCE
+            )
+            if confidence < min_confidence:
+                continue
+            if token.glyph_count >= 2 and value < 10:
+                continue
+            if token.glyph_count <= 1 and _has_adjacent_glyph(
+                token.bbox,
+                token.bbox,
+                sibling_glyph_boxes,
+                line_mask=pairing_barrier,
+            ):
+                drop_ids.add(id(token))
+                continue
+            token.suggestion = value
+            token.suggestion_confidence = confidence
+            token.label_source = token_source.get(id(token), "crop_ocr")
+
+    # Drop solo glyph candidates with an unpaired sibling sitting immediately
+    # next to them, even when the recognizer returned no read.
+    for token in probe_tokens:
+        if token.glyph_count <= 1 and _has_adjacent_glyph(
+            token.bbox,
+            token.bbox,
+            sibling_glyph_boxes,
+            line_mask=pairing_barrier,
+        ):
+            drop_ids.add(id(token))
+
+    tokens = source_a + [
+        token for token in candidate_tokens if id(token) not in drop_ids
+    ]
+    tokens = _merge_tokens(tokens)
+
+    final_tokens: list[Token] = []
+    for token in tokens:
+        if token.suggestion is None and not (
+            token.neighbor_count == 1 and not token.touches_outline
+        ):
+            continue
+        final_tokens.append(token)
+
+    final_tokens.sort(
+        key=lambda t: (float(t.centroid[1]), float(t.centroid[0]))
+    )
+    for idx, token in enumerate(final_tokens):
+        token.token_id = idx
+
+    return ParsedNumbers(
+        tokens=final_tokens,
+        weak_ink_mask=weak,
+        dark_core_mask=dark_core,
+        border_mask=border_network,
+        two_tone=two_tone,
+        background=float(np.median(bg)),
+        glyph_boxes=all_glyph_boxes,
+    )
 
 
 def recognize(

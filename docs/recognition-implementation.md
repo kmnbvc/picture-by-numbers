@@ -271,11 +271,11 @@ Refactor `segment(rectified, min_region_area=MIN_REGION_AREA, *, min_region_dim=
 - [x] Add unit tests in `services/worker/tests/test_rectify.py` verifying aspect preservation and two-tone contrast preservation on flat digital templates, plus gradient flattening on uneven-lighting photos.
 
 ### Phase C — Numbers-First Parsing (`parse_numbers`)
-- [ ] Implement `ParsedNumbers` and `parse_numbers(gray, ocr)` in `services/worker/src/pbs_spike/recognize.py`.
-- [ ] Add two-tone vs. single-tone ink detection (`weak_ink_mask` vs. `dark_core_mask`).
-- [ ] Combine `ocr.suggest_image` detections, multi-scale dark-core connected components (`3..80 px` height without single-median rejection), and isolated/border-cleared components, paired via barrier-aware `group_tokens()`.
-- [ ] Run batched `ocr.suggest_boxes()` upfront in `parse_numbers()` and deduplicate overlapping tokens spatially (IoU / containment + confidence + adjacent-glyph partial-read guard).
-- [ ] Retain isolated unread interior candidates (`suggestion=None`) for manual review (`cluster 0`).
+- [x] Implement `ParsedNumbers` and `parse_numbers(gray, ocr)` in `services/worker/src/pbs_spike/recognize.py`.
+- [x] Add two-tone vs. single-tone ink detection (`weak_ink_mask` vs. `dark_core_mask`).
+- [x] Combine `ocr.suggest_image` detections, multi-scale dark-core connected components (`3..80 px` height without single-median rejection), and isolated/border-cleared components, paired via barrier-aware `group_tokens()`.
+- [x] Run batched `ocr.suggest_boxes()` upfront in `parse_numbers()` and deduplicate overlapping tokens spatially (IoU / containment + confidence + adjacent-glyph partial-read guard).
+- [x] Retain isolated unread interior candidates (`suggestion=None`) for manual review (`cluster 0`).
 
 ### Phase D — Stroke Erasure, Border Contour Completion & Single-Pass Segmentation
 - [ ] Implement pixel-accurate glyph + monotonic-halo erase mask generation in `services/worker/src/pbs_spike/segment.py` (covering all glyphs in 2-digit boxes and stopping halo growth before adjacent wall minima).

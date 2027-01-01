@@ -86,6 +86,46 @@ OCR_CROP_DENSE_PAD = 1
 OCR_CROP_DENSE_MAX_PAD = 2
 OCR_HINT_MIN_SCORE = 0.6
 
+# Numbers-first parsing (Stage 2). Ink pixels are separated into a permissive
+# weak mask (captures faint 1-px borders and glyph halos) and a strong dark-core
+# mask (isolates printed numbers on two-tone templates). Border ink is measured
+# relative to the smoothly estimated local paper background.
+INK_LOCAL_CONTRAST = 10
+TWO_TONE_PROBE_FRAC = 0.65
+TWO_TONE_DARK_CORE_FRAC = 0.615
+TWO_TONE_DARK_MAX_AREA = 600
+TWO_TONE_MIN_MESH_AREA = 500
+TWO_TONE_MAX_INK_RATIO = 0.25
+
+# Broad glyph bounds for multi-scale labels (real templates mix ~4 px eye
+# digits with ~26-80 px background labels). These intentionally avoid the old
+# image-wide median-height rejection.
+GLYPH_CANDIDATE_MIN_AREA = 2
+GLYPH_CANDIDATE_MAX_AREA = 2500
+GLYPH_CANDIDATE_MIN_H = 3
+GLYPH_CANDIDATE_MAX_H = 80
+GLYPH_CANDIDATE_MIN_W = 1
+GLYPH_CANDIDATE_MAX_W = 90
+GLYPH_CANDIDATE_MIN_EXTENT = 0.12
+# The aspect floor rejects elongated border-line fragments, but minimum-
+# width components (sparse ``1`` stems) are exempt from it: 1-px cores can
+# legitimately be much taller than the floor allows.
+GLYPH_CANDIDATE_MIN_ASPECT = 0.1
+GLYPH_CANDIDATE_MAX_ASPECT = 8.0
+
+# Spatial matching/deduplication thresholds between whole-image OCR detections
+# and parsed candidate tokens.
+OCR_CANDIDATE_MATCH_IOU = 0.4
+# A whole-image detection only suppresses crop-reading a matching candidate
+# when the candidate's horizontal span is at most this ratio of the
+# detection's span. A per-glyph detection nested inside a wider 2-glyph
+# candidate box read only one digit of a two-digit label and must not stop
+# the full candidate box from being read.
+OCR_PARTIAL_SPAN_RATIO = 1.25
+OCR_TOKEN_MERGE_IOU = 0.3
+OCR_TOKEN_MERGE_CONTAINMENT = 0.6
+OCR_OUTLINE_MIN_CONFIDENCE = 0.70
+
 # OCR hint boxes let segmentation remove label glyphs that touched an outline
 # in the permissive Sauvola mask. Only glyphs that have no extracted digit
 # component are considered, and only when removing them does not merge two
