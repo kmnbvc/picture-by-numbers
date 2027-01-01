@@ -158,6 +158,30 @@ def _adjacent_pair_image() -> np.ndarray:
     return image
 
 
+def test_parse_numbers_keeps_unread_halo_fused_two_glyph_label():
+    image = _grid_image(two_tone=True, with_digit=False)
+    # Two dark glyph cores whose anti-aliased weak halos fuse across a 2 px gap.
+    image[27:47, 18:26] = 45
+    image[27:47, 28:36] = 45
+    image[28:46, 26:28] = 220
+    image[28:46, 17:18] = 220
+    image[28:46, 36:37] = 220
+
+    parsed = parse_numbers(image, _StubOCR())
+
+    near = [
+        token
+        for token in parsed.tokens
+        if token.bbox[0] <= 36 and token.bbox[2] >= 18
+    ]
+    assert len(near) == 1
+    token = near[0]
+    assert token.suggestion is None
+    assert token.glyph_count == 2
+    assert token.neighbor_count == 1
+    assert token.touches_outline is False
+
+
 def test_parse_numbers_requires_higher_confidence_for_outline_touching_tokens():
     image = _touching_glyph_image()
     low = parse_numbers(image, _StubOCR(suggestions=(5, 0.65)))

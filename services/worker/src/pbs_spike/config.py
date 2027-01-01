@@ -138,6 +138,28 @@ LABEL_HINT_BOX_PAD = 2
 LABEL_HINT_TOPOLOGY_PAD = 16
 LABEL_HINT_MERGE_MIN_AREA = 500
 
+# Numbers-first segmentation (Stage 3). Glyph strokes are removed with a
+# stroke-accurate erase mask that may expand a couple of pixels along the
+# monotonic anti-aliased halo, then border skeleton endpoints are bridged
+# across the erased token zones.
+ERASE_BOX_PAD = 2
+ERASE_HALO_STEPS = 2
+COMPLETION_WINDOW_PAD = 16
+# Endpoint candidates must lie within this distance of the token bbox /
+# white knock-out zone (the bbox padded by COMPLETION_KNOCKOUT_PAD) or of the
+# erased glyph pixels.
+COMPLETION_KNOCKOUT_PAD = 8
+COMPLETION_ENDPOINT_DIST = 3.0
+COMPLETION_TANGENT_STEPS = 5
+COMPLETION_MIN_COS = 0.35
+COMPLETION_MIN_DOT = 0.25
+COMPLETION_MAX_ENDPOINTS = 6
+COMPLETION_MAX_PAIR_COST = 2.0
+# Outline-connected tokens with this many external shadow/mesh branches are
+# structural cells rather than printed glyphs and are left untouched.
+COMPLETION_BRANCH_REJECT = 3
+COMPLETION_BRANCH_PAD = 4
+
 # Residual dark-core label recovery for numbers that never became isolated
 # digit components. Candidate components are grouped into 1-2 glyph boxes and
 # read with batched recognition-only OCR; confidence and region deduping reject

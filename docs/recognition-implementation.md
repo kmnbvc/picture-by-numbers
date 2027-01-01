@@ -278,11 +278,11 @@ Refactor `segment(rectified, min_region_area=MIN_REGION_AREA, *, min_region_dim=
 - [x] Retain isolated unread interior candidates (`suggestion=None`) for manual review (`cluster 0`).
 
 ### Phase D — Stroke Erasure, Border Contour Completion & Single-Pass Segmentation
-- [ ] Implement pixel-accurate glyph + monotonic-halo erase mask generation in `services/worker/src/pbs_spike/segment.py` (covering all glyphs in 2-digit boxes and stopping halo growth before adjacent wall minima).
-- [ ] Gate outline-connected erasure on OCR confirmation so tiny unnumbered paint islands are never erased.
-- [ ] Implement local skeleton degree-1 endpoint detection and minimum-cost non-crossing tangent/distance endpoint matching across erased token zones (handling 0-endpoint interior/grazing digits, 2-endpoint straddled lines `—26—`, and 4-endpoint inline ribbon knock-outs `===20===`).
-- [ ] Run single-pass `line_mask` endpoint gap closing, 4-connected region extraction, `thin_outline_mask`, halo pixel reclamation, polygon approximation, and RGB `label_raster` encoding.
-- [ ] Keep standalone `segment(rectified)` fallback (`parsed_numbers=None`) functional for direct unit tests in `test_segment.py`.
+- [x] Implement pixel-accurate glyph + monotonic-halo erase mask generation in `services/worker/src/pbs_spike/segment.py` (covering all glyphs in 2-digit boxes and stopping halo growth before adjacent wall minima).
+- [x] Gate outline-connected erasure on OCR confirmation so tiny unnumbered paint islands are never erased.
+- [x] Implement local skeleton degree-1 endpoint detection and minimum-cost non-crossing tangent/distance endpoint matching across erased token zones (handling 0-endpoint interior/grazing digits, 2-endpoint straddled lines `—26—`, and 4-endpoint inline ribbon knock-outs `===20===`).
+- [x] Run single-pass `line_mask` endpoint gap closing, 4-connected region extraction, `thin_outline_mask`, halo pixel reclamation, polygon approximation, and RGB `label_raster` encoding.
+- [x] Keep standalone `segment(rectified)` fallback (`parsed_numbers=None`) functional for direct unit tests in `test_segment.py`.
 
 ### Phase E — Overlap-Aware Region Assignment & End-to-End Verification
 - [ ] Upgrade `assign_tokens_to_regions()` in `recognize.py` to use glyph-mask/bbox interior pixel overlap and conflict-aware assignment for straddled or micro-cell labels.

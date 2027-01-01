@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
-from skimage.filters import threshold_sauvola
 from sklearn.cluster import AgglomerativeClustering
 from sklearn.decomposition import PCA
 
@@ -44,7 +43,6 @@ from .config import (
     GLYPH_CANDIDATE_MIN_EXTENT,
     GLYPH_CANDIDATE_MIN_H,
     GLYPH_CANDIDATE_MIN_W,
-    INK_LOCAL_CONTRAST,
     MAX_NUMBERS,
     MIN_REGION_AREA,
     OCR_CANDIDATE_MATCH_IOU,
@@ -54,20 +52,18 @@ from .config import (
     OCR_PARTIAL_SPAN_RATIO,
     OCR_TOKEN_MERGE_CONTAINMENT,
     OCR_TOKEN_MERGE_IOU,
-    SAUVOLA_K,
-    SAUVOLA_STRONG_K,
-    SAUVOLA_WINDOW,
     TOKEN_EPS,
     TOKEN_MAX_DIGITS,
     TOKEN_MAX_DY_RATIO,
     TOKEN_MAX_GAP_RATIO,
-    TWO_TONE_DARK_CORE_FRAC,
-    TWO_TONE_DARK_MAX_AREA,
-    TWO_TONE_MAX_INK_RATIO,
-    TWO_TONE_MIN_MESH_AREA,
-    TWO_TONE_PROBE_FRAC,
 )
 from .geometry import box_iou
+from .imaging import (
+    dark_core_mask as _dark_core_mask,
+    detect_two_tone as _detect_two_tone,
+    sauvola_window as _sauvola_window,
+    weak_ink_mask as _weak_ink_mask,
+)
 from .ocr import DigitOCR
 
 # The helpers imported below are shared pipeline primitives rather than
@@ -741,79 +737,11 @@ def _to_gray(image: np.ndarray) -> np.ndarray:
     return image
 
 
-def _sauvola_window(shape: tuple[int, ...]) -> int:
-    limit = min(shape[:2])
-    if limit <= 1:
-        return 3
-    window = SAUVOLA_WINDOW
-    if window > limit:
-        window = limit if limit % 2 == 1 else limit - 1
-    return max(3, window)
-
-
 def _dilate_bool(mask: np.ndarray, size: int = 3) -> np.ndarray:
     if not mask.any():
         return np.zeros_like(mask, dtype=bool)
     kernel = np.ones((size, size), dtype=np.uint8)
     return cv2.dilate(mask.astype(np.uint8), kernel) > 0
-
-
-def _weak_ink_mask(gray: np.ndarray, bg: np.ndarray) -> np.ndarray:
-    window = _sauvola_window(gray.shape)
-    threshold = threshold_sauvola(gray, window_size=window, k=SAUVOLA_K)
-    contrast = bg - gray.astype(np.float32)
-    return (gray < threshold) | (contrast >= INK_LOCAL_CONTRAST)
-
-
-def _detect_two_tone(gray: np.ndarray, bg: np.ndarray, weak: np.ndarray) -> bool:
-    # ``weak`` already contains every pixel with local background contrast,
-    # so it is the complete ink population for the ratio tests below.
-    ink_pixels = int(np.count_nonzero(weak))
-    if ink_pixels < 16:
-        return False
-
-    probe = (gray.astype(np.float32) < bg * TWO_TONE_PROBE_FRAC) & weak
-    n_dark, _, dark_stats, _ = cv2.connectedComponentsWithStats(
-        probe.astype(np.uint8), connectivity=8
-    )
-    if n_dark <= 1:
-        return False
-    dark_areas = dark_stats[1:, cv2.CC_STAT_AREA]
-    if dark_areas.size == 0:
-        return False
-    dark_max = int(dark_areas.max())
-    dark_pixels = int(dark_areas.sum())
-
-    n_weak, _, weak_stats, _ = cv2.connectedComponentsWithStats(
-        weak.astype(np.uint8), connectivity=8
-    )
-    if n_weak <= 1:
-        return False
-    weak_max = int(weak_stats[1:, cv2.CC_STAT_AREA].max())
-    return bool(
-        dark_max <= TWO_TONE_DARK_MAX_AREA
-        and weak_max >= TWO_TONE_MIN_MESH_AREA
-        and dark_pixels <= TWO_TONE_MAX_INK_RATIO * ink_pixels
-    )
-
-
-def _dark_core_mask(
-    gray: np.ndarray, bg: np.ndarray, weak: np.ndarray, two_tone: bool
-) -> np.ndarray:
-    gray_f = gray.astype(np.float32)
-    if two_tone:
-        core = (gray_f < bg * TWO_TONE_DARK_CORE_FRAC) & weak
-        return core
-
-    window = _sauvola_window(gray.shape)
-    strong_k = max(SAUVOLA_STRONG_K, SAUVOLA_K * 2.5)
-    strong_threshold = threshold_sauvola(gray, window_size=window, k=strong_k)
-    core = ((gray < strong_threshold) | (gray_f < bg * 0.82)) & weak
-    if not core.any():
-        # Extremely faint single-tone ink: fall back to the weak mask so
-        # isolated-component detection still has a strong-ink layer to test.
-        core = weak.copy()
-    return core
 
 
 def _weak_topology(
@@ -905,6 +833,7 @@ def _source_b_glyphs(
                 "area": area,
                 "neighbor_count": neighbor_count,
                 "touches_outline": touches_outline,
+                "weak_label": weak_label,
             }
         )
     return glyphs
@@ -956,14 +885,23 @@ def _source_c_glyphs(
                 "area": area,
                 "neighbor_count": neighbor_count,
                 "touches_outline": touches_outline,
+                "weak_label": weak_label,
             }
         )
     return glyphs, line_mask
 
 
-def _group_with_metadata(glyphs: list[dict], barrier: np.ndarray) -> list[Token]:
+def _group_with_metadata(
+    glyphs: list[dict],
+    barrier: np.ndarray,
+    weak_stats: np.ndarray | None = None,
+    neighbor_counts: np.ndarray | None = None,
+) -> list[Token]:
     if not glyphs:
         return []
+    component_topology = _weak_component_topology(
+        glyphs, weak_stats, neighbor_counts
+    )
     tokens = group_tokens(
         glyphs, line_mask=barrier.astype(np.uint8) * 255 if barrier is not None else None
     )
@@ -971,13 +909,72 @@ def _group_with_metadata(glyphs: list[dict], barrier: np.ndarray) -> list[Token]
         pieces = [glyphs[i] for i in token.components]
         token.glyph_count = len(pieces)
         token.glyph_boxes = [list(piece["bbox"]) for piece in pieces]
-        token.neighbor_count = max(
-            (int(piece.get("neighbor_count", 0)) for piece in pieces), default=0
-        )
-        token.touches_outline = any(
-            bool(piece.get("touches_outline", False)) for piece in pieces
-        )
+        if component_topology is not None:
+            neighbors = []
+            touches = False
+            for piece in pieces:
+                weak_label = int(piece.get("weak_label", 0))
+                if weak_label in component_topology:
+                    neighbor, piece_touches = component_topology[weak_label]
+                    neighbors.append(neighbor)
+                    touches = touches or piece_touches
+                else:
+                    neighbors.append(int(piece.get("neighbor_count", 0)))
+                    touches = touches or bool(piece.get("touches_outline", False))
+            token.neighbor_count = max(neighbors, default=0)
+            token.touches_outline = touches
+        else:
+            token.neighbor_count = max(
+                (int(piece.get("neighbor_count", 0)) for piece in pieces), default=0
+            )
+            token.touches_outline = any(
+                bool(piece.get("touches_outline", False)) for piece in pieces
+            )
     return tokens
+
+
+def _weak_component_topology(
+    glyphs: list[dict],
+    weak_stats: np.ndarray | None,
+    neighbor_counts: np.ndarray | None,
+) -> dict[int, tuple[int, bool]] | None:
+    """Evaluate each weak component against all glyph boxes inside it.
+
+    Per-piece topology compares a single glyph against its whole weak-ink
+    component. When the anti-aliased halos of two adjacent digits fuse into
+    one weak component, each piece appears far smaller than that component and
+    is misclassified as touching the outline even though the component is just
+    the label itself. Evaluate the component against the union of every glyph
+    box sharing that weak component instead.
+    """
+    if weak_stats is None or neighbor_counts is None:
+        return None
+    members: dict[int, list[dict]] = {}
+    for glyph in glyphs:
+        members.setdefault(int(glyph.get("weak_label", 0)), []).append(glyph)
+
+    topology: dict[int, tuple[int, bool]] = {}
+    for weak_label, group in members.items():
+        if (
+            weak_label <= 0
+            or weak_label >= len(weak_stats)
+            or weak_label >= len(neighbor_counts)
+        ):
+            continue
+        wa = int(weak_stats[weak_label, cv2.CC_STAT_AREA])
+        ww = int(weak_stats[weak_label, cv2.CC_STAT_WIDTH])
+        wh = int(weak_stats[weak_label, cv2.CC_STAT_HEIGHT])
+        union_w = max(int(g["bbox"][2]) for g in group) - min(
+            int(g["bbox"][0]) for g in group
+        )
+        union_h = max(int(g["bbox"][3]) for g in group) - min(
+            int(g["bbox"][1]) for g in group
+        )
+        glyph_area = sum(max(int(g.get("area", 0)), 1) for g in group)
+        growth = max(ww - union_w, wh - union_h)
+        touches = bool(growth > 4 or wa > 4 * glyph_area + 50)
+        topology[weak_label] = (int(neighbor_counts[weak_label]), touches)
+    return topology
 
 
 def _detection_digits(detection: dict) -> int | None:
@@ -1227,12 +1224,16 @@ def parse_numbers(gray: np.ndarray, ocr: DigitOCR) -> ParsedNumbers:
         source_b_glyphs = _source_b_glyphs(
             dark_core, weak_labels, weak_stats, neighbor_counts
         )
-        source_b_tokens = _group_with_metadata(source_b_glyphs, border_mask)
+        source_b_tokens = _group_with_metadata(
+            source_b_glyphs, border_mask, weak_stats, neighbor_counts
+        )
 
     source_c_glyphs, source_c_line_mask = _source_c_glyphs(
         weak, dark_core, weak_labels, weak_stats, neighbor_counts
     )
-    source_c_tokens = _group_with_metadata(source_c_glyphs, source_c_line_mask)
+    source_c_tokens = _group_with_metadata(
+        source_c_glyphs, source_c_line_mask, weak_stats, neighbor_counts
+    )
 
     # On single-tone canvases every border pixel also passes the strong-ink
     # core threshold, so ``border_mask`` shrinks to a near-empty halo ring
