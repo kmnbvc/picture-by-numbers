@@ -20,11 +20,10 @@ from .config import (
     CANONICAL_H,
     CANONICAL_W,
     MAX_NUMBERS,
-    OCR_HINT_MIN_SCORE,
 )
 from .ocr import DigitOCR
 from .rectify import detect_canvas_quad, rectify
-from .recognize import recognize
+from .recognize import parse_numbers, recognize
 from .segment import segment
 from .geometry import order_points
 
@@ -160,19 +159,14 @@ def run_scan(
     quality = dict(rect["quality"])
     quality["quad_detected"] = True
     quality["quad_source"] = "manual" if requested_quad else "auto"
-    detections = ocr.suggest_image(rect["image"])
-    hint_boxes = [
-        det["bbox"]
-        for det in detections
-        if float(det.get("score", 0.0)) >= OCR_HINT_MIN_SCORE
-    ]
-    segmentation = segment(rect["image"], label_boxes=hint_boxes)
+    parsed = parse_numbers(rect["image"], ocr)
+    segmentation = segment(rect["image"], parsed_numbers=parsed)
     recognition = recognize(
         rect["image"],
         segmentation,
         num_colors=num_colors,
         ocr=ocr,
-        detections=detections,
+        parsed_numbers=parsed,
     )
 
     cv2.imwrite(str(out_dir / "rectified.png"), rect["image"])

@@ -159,20 +159,32 @@ class _FakeOCR:
         return []
 
     def suggest_boxes(self, image, boxes):
-        return [(5, 0.95) for _ in boxes]
+        # Calibrate on the probed batch so the stub does not depend on the
+        # canvas JPEG round-trip widening boxes: 2-glyph labels are roughly
+        # twice as wide as 1-glyph labels, and the recognizer rejects a
+        # single-digit read for a 2-glyph box.
+        widths = [float(box[2]) - float(box[0]) for box in boxes]
+        if not widths:
+            return []
+        single_width = float(np.median(widths))
+        return [
+            (55, 0.95) if width > 1.5 * max(single_width, 1.0) else (5, 0.95)
+            for width in widths
+        ]
 
 
 def test_ocr_suggestions_seed_confirmed_clusters(client: TestClient):
     client.app.state.worker._ocr = _FakeOCR()
     scan = ready_scan(client)
     clusters = client.get(f"/v1/scans/{scan['id']}/clusters").json()["clusters"]
-    assert len(clusters) == 1
-    assert clusters[0]["id"] == 5
-    assert clusters[0]["label"] == 5
-    assert clusters[0]["needs_review"] is False
-    assert clusters[0]["size"] >= 15
+    by_id = {cluster["id"]: cluster for cluster in clusters}
+    assert set(by_id) == {5, 55}
+    assert by_id[5]["label"] == 5
+    assert by_id[55]["label"] == 55
+    assert all(cluster["needs_review"] is False for cluster in clusters)
+    assert by_id[5]["size"] >= 15
     regions = client.get(f"/v1/scans/{scan['id']}/regions").json()
-    assert {n["number"] for n in regions["numbers"]} == {5}
+    assert {n["number"] for n in regions["numbers"]} == {5, 55}
 
 
 def test_token_relabel_and_preset_palette(client: TestClient):

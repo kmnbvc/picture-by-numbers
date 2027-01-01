@@ -34,6 +34,7 @@ from .config import (
     CROP_PAD,
     CROP_SIZE,
     DARK_CORE_BG_FRAC,
+    GLYPH_BLOB_SPECK_MAX_AREA,
     GLYPH_CANDIDATE_MAX_ASPECT,
     GLYPH_CANDIDATE_MAX_AREA,
     GLYPH_CANDIDATE_MAX_H,
@@ -286,33 +287,197 @@ def normalize_crop(gray: np.ndarray, bbox: list[int]) -> np.ndarray:
     return small
 
 
-def assign_tokens_to_regions(
-    tokens: list[Token], label_raster: np.ndarray, regions: list[Region]
-) -> None:
-    valid = {r.raster_id for r in regions}
-    h, w = label_raster.shape[:2]
-    ids = (
+_ASSIGN_SLIVER_AREA_RATIO = 0.35
+_ASSIGN_CENTERED_BBOX_SHARE = 0.6
+
+
+def _raster_ids(label_raster: np.ndarray) -> np.ndarray:
+    """Decode the RGB-encoded region ID raster into one int32 ID per pixel."""
+    return (
         label_raster[:, :, 0].astype(np.int32)
         | (label_raster[:, :, 1].astype(np.int32) << 8)
         | (label_raster[:, :, 2].astype(np.int32) << 16)
     )
+
+
+def _valid_counts(values: np.ndarray, valid: set[int]) -> dict[int, int]:
+    if values.size == 0:
+        return {}
+    unique, counts = np.unique(values, return_counts=True)
+    return {
+        int(rid): int(count)
+        for rid, count in zip(unique, counts)
+        if int(rid) in valid
+    }
+
+
+def _token_region_counts(
+    token: Token,
+    ids: np.ndarray,
+    valid: set[int],
+    glyph_mask: np.ndarray | None,
+) -> tuple[dict[int, int], dict[int, int], int]:
+    """Count valid regions under the token's glyph pixels and its full bbox."""
+    h, w = ids.shape
+    x0, y0, x1, y1 = [int(round(float(v))) for v in token.bbox[:4]]
+    x0 = max(0, min(w, x0))
+    y0 = max(0, min(h, y0))
+    x1 = max(x0, min(w, x1))
+    y1 = max(y0, min(h, y1))
+    if x1 <= x0 or y1 <= y0:
+        return {}, {}, 0
+    sub_ids = ids[y0:y1, x0:x1]
+    bbox_counts = _valid_counts(sub_ids.reshape(-1), valid)
+    bbox_area = int((x1 - x0) * (y1 - y0))
+    glyph_counts: dict[int, int] = {}
+    if (
+        glyph_mask is not None
+        and glyph_mask.shape == ids.shape
+    ):
+        local_glyph = glyph_mask[y0:y1, x0:x1] > 0
+        if local_glyph.any():
+            glyph_counts = _valid_counts(sub_ids[local_glyph], valid)
+    if not glyph_counts and not bbox_counts:
+        # The token box may sit entirely on the zero-ID outline; fall back to
+        # the nearest labelled pixel at the centroid if one is present.
+        return {}, {}, bbox_area
+    return glyph_counts, bbox_counts, bbox_area
+
+
+def _assignment_priority(token: Token) -> tuple:
+    has_suggestion = token.suggestion is not None
+    value = int(token.suggestion) if has_suggestion else 0
+    confidence = float(token.suggestion_confidence) if has_suggestion else -1.0
+    return (
+        int(has_suggestion),
+        confidence,
+        int(has_suggestion and value >= 10),
+        int(token.glyph_count),
+    )
+
+
+def _token_centered_in_region(
+    token: Token,
+    rid: int,
+    ids: np.ndarray,
+    bbox_counts: dict[int, int],
+    bbox_area: int,
+) -> bool:
+    """Return True when the token sits strictly inside one region."""
+    if bbox_area <= 0:
+        return False
+    h, w = ids.shape
+    points = [np.round(token.centroid).astype(int)]
+    x0, y0, x1, y1 = [float(v) for v in token.bbox[:4]]
+    points.append(np.array([round((x0 + x1 - 1.0) / 2.0), round((y0 + y1 - 1.0) / 2.0)]))
+    for px, py in points:
+        if not (0 <= py < h and 0 <= px < w):
+            return False
+        if int(ids[int(py), int(px)]) != rid:
+            return False
+    share = bbox_counts.get(rid, 0) / float(bbox_area)
+    return share >= _ASSIGN_CENTERED_BBOX_SHARE
+
+
+def _region_is_sliver(region: Region, bbox_area: int) -> bool:
+    """True when a region is tiny compared with the label covering it."""
+    area = float(getattr(region, "area", 0.0))
+    return bbox_area > 0 and 0 < area < _ASSIGN_SLIVER_AREA_RATIO * bbox_area
+
+
+def assign_tokens_to_regions(
+    tokens: list[Token],
+    label_raster: np.ndarray,
+    regions: list[Region],
+    *,
+    glyph_mask: np.ndarray | None = None,
+) -> None:
+    """Assign each token to a region using glyph pixel overlap.
+
+    Sampling the whole token bbox (or its erased glyph pixels when provided)
+    instead of only the centroid keeps straddled labels attached to the region
+    they cover most, and the conflict rules stop an overflowing micro-cell
+    label from stealing an adjacent region that already owns a higher-
+    confidence centred token. Conversely a tiny residual pocket overlapping a
+    larger enclosing region never wins just because it holds a few glyph
+    pixels.
+    """
+    valid_regions = {r.raster_id: r for r in regions}
+    if not valid_regions:
+        for token in tokens:
+            token.raster_id = 0
+        return
+    valid = set(valid_regions)
+    ids = _raster_ids(label_raster)
+    h, w = ids.shape
+
+    prepared: list[tuple[Token, dict[int, int], dict[int, int], int]] = []
     for token in tokens:
-        x, y = np.round(token.centroid).astype(int)
-        rid = 0
-        if 0 <= y < h and 0 <= x < w:
-            rid = int(ids[y, x])
-        if rid not in valid:
-            # A label touching its outline can have its centroid on a line
-            # pixel. Fall back to the dominant region under the token box.
-            x0, y0, x1, y1 = token.bbox
-            sub = ids[max(0, y0) : min(h, y1), max(0, x0) : min(w, x1)]
-            values = sub[(sub > 0)]
-            if values.size:
-                unique, counts = np.unique(values, return_counts=True)
-                candidate = int(unique[np.argmax(counts)])
-                if candidate in valid:
-                    rid = candidate
-        token.raster_id = rid if rid in valid else 0
+        glyph_counts, bbox_counts, bbox_area = _token_region_counts(
+            token, ids, valid, glyph_mask
+        )
+        prepared.append((token, glyph_counts, bbox_counts, bbox_area))
+        token.raster_id = 0
+
+    order = sorted(
+        range(len(prepared)),
+        key=lambda i: _assignment_priority(prepared[i][0]),
+        reverse=True,
+    )
+    # Regions already claimed by a higher-confidence token sitting strictly
+    # inside them. Straddled/overflowing labels prefer unclaimed neighbours.
+    centered_owner: dict[int, Token] = {}
+
+    for idx in order:
+        token, glyph_counts, bbox_counts, bbox_area = prepared[idx]
+        if not glyph_counts and not bbox_counts:
+            x, y = np.round(token.centroid).astype(int)
+            if 0 <= y < h and 0 <= x < w:
+                rid = int(ids[int(y), int(x)])
+                token.raster_id = rid if rid in valid else 0
+            continue
+
+        primary = glyph_counts if glyph_counts else bbox_counts
+        candidates = set(glyph_counts) | set(bbox_counts)
+        centered = {
+            rid: _token_centered_in_region(
+                token, rid, ids, bbox_counts, bbox_area
+            )
+            for rid in candidates
+        }
+
+        def has_conflict(rid: int) -> bool:
+            owner = centered_owner.get(rid)
+            if owner is None or owner is token:
+                return False
+            higher = _assignment_priority(owner) > _assignment_priority(token)
+            return higher and not centered[rid]
+
+        unconflicted = {rid for rid in candidates if not has_conflict(rid)}
+        if unconflicted:
+            candidates = unconflicted
+
+        non_sliver = {
+            rid
+            for rid in candidates
+            if not _region_is_sliver(valid_regions[rid], bbox_area)
+        }
+        if non_sliver:
+            candidates = non_sliver
+
+        rid = max(
+            candidates,
+            key=lambda r: (
+                primary.get(r, 0),
+                bbox_counts.get(r, 0),
+                float(getattr(valid_regions[r], "area", 0.0)),
+            ),
+        )
+        token.raster_id = rid
+        if centered.get(rid, False):
+            existing = centered_owner.get(rid)
+            if existing is None or _assignment_priority(token) > _assignment_priority(existing):
+                centered_owner[rid] = token
 
 
 def _box_overlap(a: list[int] | np.ndarray, b: list[int] | np.ndarray) -> float:
@@ -788,16 +953,23 @@ def _label_topology(
     return int(neighbor_counts[weak_label]), touches_outline
 
 
-def _source_b_glyphs(
+def _dark_core_components(
     dark_core: np.ndarray,
+) -> tuple[int, np.ndarray, np.ndarray, np.ndarray]:
+    """Label the dark-core mask once for every glyph-extraction source."""
+    return cv2.connectedComponentsWithStats(
+        dark_core.astype(np.uint8), connectivity=8
+    )
+
+
+def _source_b_glyphs(
+    core: tuple[int, np.ndarray, np.ndarray, np.ndarray],
     weak_labels: np.ndarray,
     weak_stats: np.ndarray,
     neighbor_counts: np.ndarray,
 ) -> list[dict]:
     """Extract multi-scale glyph cores from the dark-core mask."""
-    n_core, labels, stats, centroids = cv2.connectedComponentsWithStats(
-        dark_core.astype(np.uint8), connectivity=8
-    )
+    n_core, labels, stats, centroids = core
     glyphs: list[dict] = []
     for idx in range(1, n_core):
         x, y, bw, bh, area = [int(v) for v in stats[idx]]
@@ -839,6 +1011,38 @@ def _source_b_glyphs(
     return glyphs
 
 
+def _is_glyph_shaped_candidate(bw: int, bh: int, area: int) -> bool:
+    """Return True when a component fits the multi-scale glyph candidate bounds."""
+    if not (GLYPH_CANDIDATE_MIN_AREA <= area <= GLYPH_CANDIDATE_MAX_AREA):
+        return False
+    if not (GLYPH_CANDIDATE_MIN_H <= bh <= GLYPH_CANDIDATE_MAX_H):
+        return False
+    if not (GLYPH_CANDIDATE_MIN_W <= bw <= GLYPH_CANDIDATE_MAX_W):
+        return False
+    aspect = bw / max(bh, 1)
+    if aspect > GLYPH_CANDIDATE_MAX_ASPECT:
+        return False
+    if bw > GLYPH_CANDIDATE_MIN_W and aspect < GLYPH_CANDIDATE_MIN_ASPECT:
+        return False
+    extent = area / max(bw * bh, 1)
+    if extent < GLYPH_CANDIDATE_MIN_EXTENT:
+        return False
+    # A solid compact square/blob (including a filled disk, extent ~0.785) is
+    # a frame speck or decorative mark, not a printed digit; keep it
+    # outline-connected so it needs OCR confirmation. Only speck-sized marks
+    # are excluded: thick-stroked labels reach the same extent (measured
+    # frame-fused M0 digits: 0.79-0.83 at 341-843 px of core ink), so a
+    # size-unconditional cut would drop their unread review tokens and leave
+    # the glyphs unerased in the outline.
+    if (
+        area <= GLYPH_BLOB_SPECK_MAX_AREA
+        and 0.5 <= aspect <= 2.0
+        and extent >= 0.78
+    ):
+        return False
+    return True
+
+
 def _source_c_glyphs(
     weak: np.ndarray,
     dark_core: np.ndarray,
@@ -854,7 +1058,8 @@ def _source_c_glyphs(
         dark_u8, strong_u8, split, MIN_REGION_AREA
     )
     glyphs: list[dict] = []
-    for digit in digits:
+    primary_digit_count = len(split.digits)
+    for digit_index, digit in enumerate(digits):
         bx0, by0, bx1, by1 = [int(round(float(v))) for v in digit["bbox"]]
         bx0 = max(0, min(weak.shape[1], bx0))
         by0 = max(0, min(weak.shape[0], by0))
@@ -878,6 +1083,18 @@ def _source_c_glyphs(
             weak_stats,
             neighbor_counts,
         )
+        if (
+            digit_index >= primary_digit_count
+            and _is_glyph_shaped_candidate(bx1 - bx0, by1 - by0, area)
+        ):
+            # Trade-off: border-cleared glyph-shaped components are treated as
+            # detached isolated glyphs. Unread border labels therefore become
+            # review tokens and are erased instead of persisting as dark
+            # border islands; solid compact marks that do not look like
+            # glyphs keep the OCR-confirmation gate below.
+            neighbor_count = 1
+            touches_outline = False
+            weak_label = 0
         glyphs.append(
             {
                 "bbox": [bx0, by0, bx1, by1],
@@ -999,9 +1216,17 @@ def _source_a_tokens(
     weak_stats: np.ndarray,
     neighbor_counts: np.ndarray,
     dark_core: np.ndarray,
+    core: tuple[int, np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> list[Token]:
     tokens: list[Token] = []
+    if not detections:
+        # Stub/test OCR returns no whole-image detections: no token is built
+        # and the dark-core component pass is skipped entirely.
+        return tokens
     height, width = weak_labels.shape
+    if core is None:
+        core = _dark_core_components(dark_core)
+    n_core, core_labels, core_stats, _ = core
     for det in detections:
         try:
             score = float(det.get("score", 0.0))
@@ -1067,6 +1292,39 @@ def _source_a_tokens(
             weak_stats,
             neighbor_counts,
         )
+        glyph_boxes: list[list[int]] = []
+        if n_core > 1:
+            sub_labels = core_labels[by0:by1, bx0:bx1]
+            for component in np.unique(sub_labels):
+                component = int(component)
+                if component <= 0 or component >= n_core:
+                    continue
+                cx, cy, cw, ch, carea = [
+                    int(v) for v in core_stats[component]
+                ]
+                if not (
+                    GLYPH_CANDIDATE_MIN_AREA
+                    <= carea
+                    <= GLYPH_CANDIDATE_MAX_AREA
+                ):
+                    continue
+                if not (
+                    GLYPH_CANDIDATE_MIN_H <= ch <= GLYPH_CANDIDATE_MAX_H
+                    and GLYPH_CANDIDATE_MIN_W <= cw <= GLYPH_CANDIDATE_MAX_W
+                ):
+                    continue
+                if (
+                    cx < bx0 - 1
+                    or cy < by0 - 1
+                    or cx + cw > bx1 + 1
+                    or cy + ch > by1 + 1
+                ):
+                    continue
+                glyph_boxes.append([cx, cy, cx + cw, cy + ch])
+        if not glyph_boxes:
+            glyph_boxes = [bbox]
+        else:
+            glyph_boxes.sort(key=lambda box: (box[0], box[1]))
         tokens.append(
             Token(
                 token_id=0,
@@ -1079,7 +1337,7 @@ def _source_a_tokens(
                 label_source="image_ocr",
                 poly=poly,
                 glyph_count=2 if value >= 10 else 1,
-                glyph_boxes=[bbox],
+                glyph_boxes=glyph_boxes,
                 neighbor_count=neighbor_count,
                 touches_outline=touches_outline,
             )
@@ -1157,6 +1415,21 @@ def _token_sort_key(token: Token) -> tuple:
     )
 
 
+def _box_contains(
+    outer: list[int] | np.ndarray,
+    inner: list[int] | np.ndarray,
+    tolerance: float = 1.0,
+) -> bool:
+    ox0, oy0, ox1, oy1 = [float(v) for v in outer[:4]]
+    ix0, iy0, ix1, iy1 = [float(v) for v in inner[:4]]
+    return (
+        ox0 <= ix0 + tolerance
+        and oy0 <= iy0 + tolerance
+        and ox1 >= ix1 - tolerance
+        and oy1 >= iy1 - tolerance
+    )
+
+
 def _merge_tokens(tokens: list[Token]) -> list[Token]:
     ordered = sorted(tokens, key=_token_sort_key, reverse=True)
     selected: list[Token] = []
@@ -1177,10 +1450,51 @@ def _merge_tokens(tokens: list[Token]) -> list[Token]:
         # per-region token deduplication can outvote the label later when a
         # better read exists.
         winner = overlaps[0]
+        winner_glyph_count = winner.glyph_count
+        winner_evidence = [
+            list(box) for box in winner.glyph_boxes
+        ] or [list(winner.bbox)]
         if token.glyph_count > winner.glyph_count:
             winner.glyph_count = token.glyph_count
             if token.glyph_boxes:
                 winner.glyph_boxes = token.glyph_boxes
+        winner_area = max(
+            0,
+            (winner.bbox[2] - winner.bbox[0]) * (winner.bbox[3] - winner.bbox[1]),
+        )
+        token_area = max(
+            0,
+            (token.bbox[2] - token.bbox[0]) * (token.bbox[3] - token.bbox[1]),
+        )
+        same_read = (
+            token.suggestion is None
+            or winner.suggestion is None
+            or int(token.suggestion) == int(winner.suggestion)
+        )
+        covers_evidence = all(
+            _box_contains(token.bbox, evidence) for evidence in winner_evidence
+        )
+        if (
+            same_read
+            and (covers_evidence or token.glyph_count > winner_glyph_count)
+            and token.glyph_count >= winner_glyph_count
+            and token_area < winner_area
+            and _box_containment(token.bbox, winner.bbox)
+            >= OCR_TOKEN_MERGE_CONTAINMENT
+        ):
+            # Whole-image detector boxes pad past the glyphs (sometimes to the
+            # canvas border). When an overlapping candidate of the same read
+            # has the tighter glyph-tight box covering the winner's glyph
+            # evidence, adopt that geometry while keeping the higher-confidence
+            # read. Never let a fragment of one glyph shrink a read token's box
+            # off the glyphs it read.
+            winner.bbox = [int(round(float(v))) for v in token.bbox]
+            winner.centroid = np.asarray(token.centroid, dtype=np.float32).copy()
+            if token.glyph_boxes:
+                winner.glyph_boxes = [
+                    [int(round(float(v))) for v in box]
+                    for box in token.glyph_boxes
+                ]
         if token.suggestion is None and winner.suggestion is not None:
             # The unread candidate's tight box resolves the glyph's own weak
             # component better than the detection box: OCR boxes pad past
@@ -1210,19 +1524,29 @@ def parse_numbers(gray: np.ndarray, ocr: DigitOCR) -> ParsedNumbers:
 
     weak_labels, weak_stats, neighbor_counts = _weak_topology(weak)
 
+    detections = ocr.suggest_image(gray)
+    # One dark-core component pass is shared by both extraction sources and
+    # skipped entirely when neither needs it (stub OCR on a single-tone
+    # canvas never pays for it).
+    core: tuple[int, np.ndarray, np.ndarray, np.ndarray] | None = None
+    if detections or two_tone:
+        core = _dark_core_components(dark_core)
     source_a = _source_a_tokens(
-        ocr.suggest_image(gray),
+        detections,
         weak_labels,
         weak_stats,
         neighbor_counts,
         dark_core,
+        core,
     )
 
     source_b_tokens: list[Token] = []
     source_b_glyphs: list[dict] = []
     if two_tone:
+        # ``core`` is guaranteed non-None here: the condition above computed
+        # it for exactly this branch.
         source_b_glyphs = _source_b_glyphs(
-            dark_core, weak_labels, weak_stats, neighbor_counts
+            core, weak_labels, weak_stats, neighbor_counts
         )
         source_b_tokens = _group_with_metadata(
             source_b_glyphs, border_mask, weak_stats, neighbor_counts
@@ -1357,6 +1681,136 @@ def parse_numbers(gray: np.ndarray, ocr: DigitOCR) -> ParsedNumbers:
     )
 
 
+def _prefers_two_digit(token: Token, peers: list[Token]) -> int:
+    """Prefer a two-digit read over a contained partial single-digit read."""
+    if token.suggestion is None or int(token.suggestion) < 10:
+        return 0
+    for other in peers:
+        if other is token or other.suggestion is None:
+            continue
+        if int(other.suggestion) >= 10:
+            continue
+        if _box_containment(other.bbox, token.bbox) >= 0.5:
+            return 1
+    return 0
+
+
+def _dedupe_region_tokens(tokens: list[Token]) -> list[Token]:
+    """Keep at most one winning token per assigned region.
+
+    Read tokens always beat unread review candidates. Among competing reads a
+    two-digit label that boxes a partial single-digit read wins, then the
+    higher confidence token. Regions with no read keep a single unread token
+    for manual review.
+    """
+    by_region: dict[int, list[Token]] = {}
+    for token in tokens:
+        if token.raster_id > 0:
+            by_region.setdefault(int(token.raster_id), []).append(token)
+    drop: set[int] = set()
+    for group in by_region.values():
+        if len(group) <= 1:
+            continue
+        reads = [t for t in group if t.suggestion is not None]
+        if reads:
+            winner = max(
+                reads,
+                key=lambda t: (
+                    _prefers_two_digit(t, reads),
+                    float(t.suggestion_confidence),
+                    int(int(t.suggestion) >= 10),
+                    int(t.glyph_count),
+                    (t.bbox[2] - t.bbox[0]) * (t.bbox[3] - t.bbox[1]),
+                ),
+            )
+        else:
+            winner = max(
+                group,
+                key=lambda t: (
+                    int(t.glyph_count),
+                    (t.bbox[2] - t.bbox[0]) * (t.bbox[3] - t.bbox[1]),
+                    -float(t.centroid[1]),
+                    -float(t.centroid[0]),
+                ),
+            )
+        for token in group:
+            if token is not winner:
+                drop.add(id(token))
+    return [token for token in tokens if id(token) not in drop]
+
+
+def _assign_shape_clusters(tokens: list[Token], num_colors: int) -> None:
+    if not tokens:
+        return
+    features = np.asarray(
+        [t.crop.reshape(-1) for t in tokens], dtype=np.float32
+    )
+    if len(tokens) > 30:
+        features = PCA(
+            n_components=min(40, len(tokens) - 1), random_state=0
+        ).fit_transform(features)
+    for token, feature in zip(tokens, features):
+        token.feature = feature
+    if len(tokens) == 1:
+        tokens[0].shape_cluster = 0
+        return
+    n_clusters = max(1, min(int(num_colors), len(tokens)))
+    if n_clusters == 1:
+        for token in tokens:
+            token.shape_cluster = 0
+        return
+    clusters = AgglomerativeClustering(
+        n_clusters=n_clusters, metric="euclidean", linkage="average"
+    ).fit_predict(features)
+    for token, cluster in zip(tokens, clusters):
+        token.shape_cluster = int(cluster)
+
+
+def _cluster_info(tokens: list[Token]) -> dict[int, dict]:
+    info: dict[int, dict] = {}
+    for c in sorted({t.cluster for t in tokens}):
+        members = [t for t in tokens if t.cluster == c]
+        info[c] = {
+            "size": len(members),
+            "suggestion": c if c >= 0 else None,
+            "confidence": max(
+                (t.suggestion_confidence for t in members), default=0.0
+            ),
+            "shape_clusters": sorted({t.shape_cluster for t in members}),
+        }
+    return info
+
+
+def assign_and_cluster_tokens(
+    gray: np.ndarray,
+    parsed_numbers: ParsedNumbers,
+    segmentation: dict,
+    num_colors: int,
+) -> dict:
+    """Stage 4: assign parsed tokens to regions, dedupe, crop and cluster."""
+    gray = _to_gray(gray)
+    tokens = list(parsed_numbers.tokens)
+    glyph_mask = segmentation.get("digit_mask")
+    if glyph_mask is None:
+        glyph_mask = segmentation.get("erase_mask")
+    assign_tokens_to_regions(
+        tokens,
+        segmentation["label_raster"],
+        segmentation["regions"],
+        glyph_mask=glyph_mask,
+    )
+    tokens = _dedupe_region_tokens(tokens)
+    tokens.sort(key=lambda t: (float(t.centroid[1]), float(t.centroid[0])))
+    for idx, token in enumerate(tokens):
+        token.token_id = idx
+    for token in tokens:
+        token.crop = normalize_crop(gray, token.bbox)
+    _assign_shape_clusters(tokens, num_colors)
+    for token in tokens:
+        token.cluster = int(token.suggestion) if token.suggestion is not None else -1
+    return {"tokens": tokens, "clusters": _cluster_info(tokens)}
+
+
 def recognize(
     rectified: np.ndarray,
     segmentation: dict,
@@ -1364,8 +1818,13 @@ def recognize(
     ocr: DigitOCR,
     *,
     detections: list[dict] | None = None,
+    parsed_numbers: ParsedNumbers | None = None,
 ) -> dict:
     gray = rectified if rectified.ndim == 2 else cv2.cvtColor(rectified, cv2.COLOR_BGR2GRAY)
+    if parsed_numbers is not None:
+        return assign_and_cluster_tokens(
+            gray, parsed_numbers, segmentation, num_colors
+        )
     tokens = group_tokens(segmentation["digits"], line_mask=segmentation.get("line_mask"))
 
     if detections is None:
@@ -1456,19 +1915,7 @@ def recognize(
             token.token_id = idx
 
     if tokens:
-        features = np.asarray([t.crop.reshape(-1) for t in tokens], dtype=np.float32)
-        if len(tokens) > 30:
-            features = PCA(n_components=min(40, len(tokens) - 1), random_state=0).fit_transform(features)
-        for token, feature in zip(tokens, features):
-            token.feature = feature
-
-        n_clusters = min(num_colors, len(tokens))
-        clusters = AgglomerativeClustering(
-            n_clusters=n_clusters, metric="euclidean", linkage="average"
-        ).fit_predict(features)
-        for token, cluster in zip(tokens, clusters):
-            token.cluster = int(cluster)
-            token.shape_cluster = int(cluster)
+        _assign_shape_clusters(tokens, num_colors)
 
         # Run rec-only crop OCR in batches for tokens whole-image OCR missed.
         pending = [t for t in tokens if t.suggestion is None]
@@ -1488,16 +1935,10 @@ def recognize(
         # included too.)
 
     tokens = recover_core_labels(gray, segmentation, detections, tokens, ocr)
+    tokens = _dedupe_region_tokens(tokens)
+    for idx, token in enumerate(tokens):
+        token.token_id = idx
     for t in tokens:
         t.cluster = int(t.suggestion) if t.suggestion is not None else -1
 
-    cluster_info = {}
-    for c in sorted({t.cluster for t in tokens}):
-        members = [t for t in tokens if t.cluster == c]
-        cluster_info[c] = {
-            "size": len(members),
-            "suggestion": c if c >= 0 else None,
-            "confidence": max((t.suggestion_confidence for t in members), default=0.0),
-            "shape_clusters": sorted({t.shape_cluster for t in members}),
-        }
-    return {"tokens": tokens, "clusters": cluster_info}
+    return {"tokens": tokens, "clusters": _cluster_info(tokens)}

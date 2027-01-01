@@ -203,3 +203,177 @@ def test_recognize_assigns_cluster_after_core_recovery():
     assert token.label_source == "core_ocr"
     assert token.cluster == 23
     assert result["clusters"][23]["size"] == 1
+
+
+def _encode_region_ids(ids: np.ndarray) -> np.ndarray:
+    raster = np.zeros((*ids.shape, 3), dtype=np.uint8)
+    raster[:, :, 0] = (ids & 0xFF).astype(np.uint8)
+    raster[:, :, 1] = ((ids >> 8) & 0xFF).astype(np.uint8)
+    raster[:, :, 2] = ((ids >> 16) & 0xFF).astype(np.uint8)
+    return raster
+
+
+class _RegionStub:
+    def __init__(self, raster_id, area):
+        self.raster_id = raster_id
+        self.area = area
+
+
+def _token(bbox, *, suggestion=None, confidence=0.0, glyph_count=None):
+    from pbs_spike.recognize import Token
+
+    if glyph_count is None:
+        glyph_count = 2 if suggestion is not None and suggestion >= 10 else 1
+    x0, y0, x1, y1 = bbox
+    return Token(
+        token_id=0,
+        bbox=list(bbox),
+        centroid=np.array([(x0 + x1) / 2.0, (y0 + y1) / 2.0], dtype=np.float32),
+        suggestion=suggestion,
+        suggestion_confidence=confidence,
+        glyph_count=glyph_count,
+    )
+
+
+def test_assign_tokens_uses_bbox_overlap_instead_of_only_centroid():
+    from pbs_spike.recognize import assign_tokens_to_regions
+
+    ids = np.ones((20, 40), dtype=np.int32)
+    ids[:, 20:] = 2
+    regions = [_RegionStub(1, 400), _RegionStub(2, 400)]
+    token = _token([2, 5, 30, 15], suggestion=5, confidence=0.9)
+    # The centroid falls on the right region, but most of the label box is
+    # over the left region.
+    token.centroid[:] = [25.0, 10.0]
+
+    assign_tokens_to_regions([token], _encode_region_ids(ids), regions)
+
+    assert token.raster_id == 1
+
+
+def test_assign_tokens_prefers_unowned_region_for_overflowing_micro_cell():
+    from pbs_spike.recognize import assign_tokens_to_regions
+
+    ids = np.full((20, 30), 2, dtype=np.int32)
+    ids[5:10, 5:10] = 1  # 5x5 micro-cell inside the larger region
+    regions = [_RegionStub(1, 25), _RegionStub(2, 575)]
+    owner = _token([20, 12, 28, 18], suggestion=7, confidence=0.99)
+    overflow = _token([4, 4, 15, 11], suggestion=17, confidence=0.8)
+    # Without the conflict rule the overflow box has more pixels in region 2.
+    assign_tokens_to_regions(
+        [overflow, owner], _encode_region_ids(ids), regions
+    )
+
+    assert owner.raster_id == 2
+    assert overflow.raster_id == 1
+
+
+def test_assign_tokens_ignores_tiny_sliver_pocket_under_glyph_mask():
+    from pbs_spike.recognize import assign_tokens_to_regions
+
+    ids = np.full((24, 24), 2, dtype=np.int32)
+    ids[10:12, 10:12] = 1  # 4 px residual pocket
+    glyph_mask = np.zeros((24, 24), dtype=bool)
+    glyph_mask[10:12, 10:12] = True  # all glyph pixels fall in the pocket
+    regions = [_RegionStub(1, 4), _RegionStub(2, 572)]
+    token = _token([5, 5, 17, 17], suggestion=8, confidence=0.9)
+
+    assign_tokens_to_regions(
+        [token],
+        _encode_region_ids(ids),
+        regions,
+        glyph_mask=glyph_mask,
+    )
+
+    assert token.raster_id == 2
+
+
+def test_assign_and_cluster_dedupes_region_tokens_and_keeps_single_unread():
+    from pbs_spike.recognize import ParsedNumbers, assign_and_cluster_tokens
+
+    gray = np.full((40, 60), 240, dtype=np.uint8)
+    ids = np.ones((40, 60), dtype=np.int32)
+    ids[:, 30:] = 2
+    seg = {
+        "label_raster": _encode_region_ids(ids),
+        "regions": [_RegionStub(1, 1200), _RegionStub(2, 1200)],
+    }
+    two_digit = _token([5, 5, 25, 15], suggestion=23, confidence=0.8)
+    partial = _token([5, 5, 12, 15], suggestion=2, confidence=0.95)
+    unread = _token([35, 20, 42, 30], suggestion=None, glyph_count=1)
+    parsed = ParsedNumbers(tokens=[two_digit, partial, unread])
+
+    result = assign_and_cluster_tokens(gray, parsed, seg, num_colors=6)
+
+    tokens = result["tokens"]
+    assert len(tokens) == 2
+    assert tokens[0].suggestion == 23
+    assert tokens[0].cluster == 23
+    assert tokens[0].crop.shape == (32, 32)
+    assert tokens[1].suggestion is None
+    assert tokens[1].raster_id == 2
+    assert tokens[1].cluster == -1
+    assert set(result["clusters"]) == {-1, 23}
+
+
+def test_assign_and_cluster_single_token_handles_clustering_guard():
+    from pbs_spike.recognize import ParsedNumbers, assign_and_cluster_tokens
+
+    gray = np.full((30, 40), 240, dtype=np.uint8)
+    ids = np.ones((30, 40), dtype=np.int32)
+    seg = {
+        "label_raster": _encode_region_ids(ids),
+        "regions": [_RegionStub(1, 1200)],
+    }
+    token = _token([10, 5, 20, 15], suggestion=12, confidence=0.9)
+    parsed = ParsedNumbers(tokens=[token])
+
+    result = assign_and_cluster_tokens(gray, parsed, seg, num_colors=6)
+
+    assert len(result["tokens"]) == 1
+    assert result["tokens"][0].shape_cluster == 0
+    assert result["tokens"][0].cluster == 12
+    assert result["clusters"][12]["size"] == 1
+    assert result["clusters"][12]["shape_clusters"] == [0]
+
+
+def test_assign_and_cluster_keeps_highest_confidence_token_per_region():
+    from pbs_spike.recognize import ParsedNumbers, assign_and_cluster_tokens
+
+    gray = np.full((40, 60), 240, dtype=np.uint8)
+    ids = np.ones((40, 60), dtype=np.int32)
+    seg = {
+        "label_raster": _encode_region_ids(ids),
+        "regions": [_RegionStub(1, 2400)],
+    }
+    weak = _token([5, 5, 12, 15], suggestion=7, confidence=0.8)
+    strong = _token([20, 5, 27, 15], suggestion=8, confidence=0.96)
+    parsed = ParsedNumbers(tokens=[weak, strong])
+
+    result = assign_and_cluster_tokens(gray, parsed, seg, num_colors=6)
+
+    assert len(result["tokens"]) == 1
+    assert result["tokens"][0].suggestion == 8
+    assert result["tokens"][0].suggestion_confidence == 0.96
+
+
+def test_legacy_recognize_single_token_handles_clustering_guard():
+    from pbs_spike.recognize import recognize
+
+    gray = np.full((60, 60), 240, dtype=np.uint8)
+    seg = _core_segmentation(
+        h=60,
+        w=60,
+        digit_boxes=[
+            {
+                "bbox": [20, 15, 32, 40],
+                "centroid": np.array([26.0, 27.5], dtype=np.float32),
+                "area": 120,
+            }
+        ],
+    )
+    result = recognize(gray, seg, 12, _FakeCoreOCR((None, 0.0)))
+
+    assert len(result["tokens"]) == 1
+    assert result["tokens"][0].shape_cluster == 0
+    assert result["tokens"][0].cluster == -1

@@ -573,6 +573,131 @@ def test_endpoint_tangent_rejects_invalid_endpoints_and_traces_stub():
     assert np.allclose(tangent, [-1.0, 0.0])
 
 
+class _SegmentStubOCR:
+    name = "stub"
+
+    def suggest_image(self, image):
+        return []
+
+    def suggest_boxes(self, image, boxes):
+        return [(None, 0.0)] * len(boxes)
+
+
+def test_segment_removes_straddled_26_and_keeps_regions_separated():
+    image = np.full((120, 240), 255, dtype=np.uint8)
+    cv2.line(image, (0, 60), (99, 60), 205, 1)
+    cv2.line(image, (129, 60), (239, 60), 205, 1)
+    image[54:67, 106:122] = 35  # two-glyph label sitting across the line
+    parsed = parse_numbers(image, _SegmentStubOCR())
+    parsed.tokens = [
+        Token(
+            token_id=0,
+            bbox=[106, 54, 122, 67],
+            centroid=np.array([114.0, 60.5], dtype=np.float32),
+            suggestion=26,
+            suggestion_confidence=0.99,
+            label_source="core_ocr",
+            neighbor_count=2,
+            touches_outline=True,
+            glyph_count=2,
+        )
+    ]
+
+    result = segment(image, parsed_numbers=parsed)
+
+    assert len(result["regions"]) == 2
+    assert np.all(result["line_mask"][60, :] > 0)
+    outline = result["outline_mask"][54:67, 106:122] > 0
+    glyph = image[54:67, 106:122] < 160
+    # Only the 1-px resealed bridge on row y=60 may cross the erased glyph.
+    glyph[6, :] = False
+    assert not np.any(outline & glyph)
+
+
+def test_segment_reconstructs_inline_ribbon_walls_around_20():
+    image = np.full((120, 200), 255, dtype=np.uint8)
+    for y in (40, 60):
+        cv2.line(image, (0, y), (80, y), 205, 1)
+        cv2.line(image, (98, y), (199, y), 205, 1)
+    image[46:55, 85:94] = 35
+    parsed = parse_numbers(image, _SegmentStubOCR())
+    parsed.tokens = [
+        Token(
+            token_id=0,
+            bbox=[85, 46, 94, 55],
+            centroid=np.array([89.5, 50.5], dtype=np.float32),
+            suggestion=20,
+            suggestion_confidence=0.99,
+            label_source="core_ocr",
+            neighbor_count=2,
+            touches_outline=True,
+            glyph_count=2,
+        )
+    ]
+
+    result = segment(image, parsed_numbers=parsed)
+
+    assert len(result["regions"]) == 3
+    assert np.all(result["line_mask"][40, :] > 0)
+    assert np.all(result["line_mask"][60, :] > 0)
+    glyph_area = result["outline_mask"][46:55, 85:94] > 0
+    assert not np.any(glyph_area)
+    assert not np.any(result["line_mask"][46:55, 85:94] > 0)
+
+
+def test_segment_erases_both_glyphs_when_one_touches_outline():
+    image = np.full((120, 120), 255, dtype=np.uint8)
+    cv2.line(image, (60, 0), (60, 119), 205, 1)
+    image[40:58, 30:38] = 35  # isolated glyph
+    image[40:58, 52:60] = 35  # adjacent glyph touching the line halo
+    parsed = parse_numbers(image, _SegmentStubOCR())
+    parsed.tokens = [
+        Token(
+            token_id=0,
+            bbox=[30, 40, 60, 58],
+            centroid=np.array([45.0, 49.0], dtype=np.float32),
+            suggestion=23,
+            suggestion_confidence=0.99,
+            label_source="core_ocr",
+            neighbor_count=2,
+            touches_outline=True,
+            glyph_count=2,
+            glyph_boxes=[[30, 40, 38, 58], [52, 40, 60, 58]],
+        )
+    ]
+
+    result = segment(image, parsed_numbers=parsed)
+
+    digit = result["digit_mask"] > 0
+    assert np.all(digit[40:58, 30:38])
+    assert np.all(digit[40:58, 52:60])
+    assert not np.any((result["line_mask"] > 0) & (image < 160))
+    assert np.all(result["line_mask"][:, 60] > 0)
+    assert len(result["regions"]) == 2
+
+
+def test_parsed_pipeline_keeps_narrow_number_7_region_whole():
+    fixture = Path(__file__).parent / "fixtures" / "reg7_scan.png"
+    gray = cv2.imread(str(fixture), cv2.IMREAD_GRAYSCALE)
+    assert gray is not None
+
+    parsed = parse_numbers(gray, _SegmentStubOCR())
+    assert parsed.tokens
+    result = segment(gray, parsed_numbers=parsed)
+    raster = result["label_raster"]
+    ids = (
+        raster[:, :, 0].astype(np.int32)
+        | (raster[:, :, 1].astype(np.int32) << 8)
+        | (raster[:, :, 2].astype(np.int32) << 16)
+    )
+    upper = int(ids[34, 19])
+    lower = int(ids[82, 34])
+    assert upper > 0
+    assert upper == lower
+    region = next(r for r in result["regions"] if r.raster_id == upper)
+    assert region.area > 500
+
+
 def test_erase_merges_regions_rejects_candidate_that_bridges_outline():
     from pbs_spike.segment import _erase_merges_regions
 

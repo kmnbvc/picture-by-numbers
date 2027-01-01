@@ -9,10 +9,10 @@ from typing import Any
 import cv2
 import numpy as np
 
-from .config import DEFAULT_COLORS, OCR_HINT_MIN_SCORE
+from .config import DEFAULT_COLORS
 from .ocr import DigitOCR
 from .rectify import detect_canvas_quad, rectify
-from .recognize import recognize
+from .recognize import parse_numbers, recognize
 from .segment import segment
 
 
@@ -45,13 +45,8 @@ def run_sample(
     rect["quad_detected"] = detected_quad is not None
     rect["used_quad"] = chosen
 
-    detections = ocr.suggest_image(rect["image"])
-    hint_boxes = [
-        det["bbox"]
-        for det in detections
-        if float(det.get("score", 0.0)) >= OCR_HINT_MIN_SCORE
-    ]
-    segmentation = segment(rect["image"], label_boxes=hint_boxes)
+    parsed = parse_numbers(rect["image"], ocr)
+    segmentation = segment(rect["image"], parsed_numbers=parsed)
     # Accept legacy ground-truth files that used the "k" field.
     num_colors = int(gt.get("num_colors", gt.get("k", DEFAULT_COLORS)))
     recognition = recognize(
@@ -59,6 +54,6 @@ def run_sample(
         segmentation,
         num_colors=num_colors,
         ocr=ocr,
-        detections=detections,
+        parsed_numbers=parsed,
     )
     return {"gt": gt, "rectification": rect, "segmentation": segmentation, "recognition": recognition}

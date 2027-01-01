@@ -285,14 +285,18 @@ Refactor `segment(rectified, min_region_area=MIN_REGION_AREA, *, min_region_dim=
 - [x] Keep standalone `segment(rectified)` fallback (`parsed_numbers=None`) functional for direct unit tests in `test_segment.py`.
 
 ### Phase E — Overlap-Aware Region Assignment & End-to-End Verification
-- [ ] Upgrade `assign_tokens_to_regions()` in `recognize.py` to use glyph-mask/bbox interior pixel overlap and conflict-aware assignment for straddled or micro-cell labels.
-- [ ] Guard `AgglomerativeClustering` when `len(tokens) < 2`.
-- [ ] Wire `parse_numbers` → `segment` → `recognize` into `scan.py` and `pipeline.py`.
-- [ ] Add regression tests covering:
-  - [ ] Narrow-corridor digit not slicing its region (`reg7_scan.png` and turban/island strips from `girl-with-a-pearl.png`).
-  - [ ] Straddled border number (`—26—`) removed from `outline_mask` while keeping the two regions separated.
-  - [ ] Inline knock-out ribbon number (`===20===`) removed from `outline_mask` while reconstructing both parallel walls without leaking background into foreground.
-  - [ ] 2-digit number where one glyph is isolated and the second touches an outline (both glyphs removed from `outline_mask`).
-- [ ] Run `.venv/bin/python -m pytest services/worker/tests services/api/tests -q` — all tests green.
-- [ ] Run M0 synthetic benchmark (`pbs-spike run --data data/synthetic --out artifacts`) — verify no regressions on 10 synthetic canvases.
-- [ ] Run `run_scan` on `sample_images/girl-with-a-pearl.png` — verify `920×1077` aspect ratio preserved, numbers eliminated from `outline.png`, no giant background/forehead region merge leak, >210 labeled regions, and `< 10 s` total runtime.
+- [x] Upgrade `assign_tokens_to_regions()` in `recognize.py` to use glyph-mask/bbox interior pixel overlap and conflict-aware assignment for straddled or micro-cell labels.
+- [x] Guard `AgglomerativeClustering` when `len(tokens) < 2`.
+- [x] Wire `parse_numbers` → `segment` → `recognize` into `scan.py` and `pipeline.py`.
+- [x] Add regression tests covering:
+  - [x] Narrow-corridor digit not slicing its region (`reg7_scan.png` and turban/island strips from `girl-with-a-pearl.png`).
+  - [x] Straddled border number (`—26—`) removed from `outline_mask` while keeping the two regions separated.
+  - [x] Inline knock-out ribbon number (`===20===`) removed from `outline_mask` while reconstructing both parallel walls without leaking background into foreground.
+  - [x] 2-digit number where one glyph is isolated and the second touches an outline (both glyphs removed from `outline_mask`).
+- [x] Run `.venv/bin/python -m pytest services/worker/tests services/api/tests -q` — all tests green.
+- [x] Run M0 synthetic benchmark (`pbs-spike run --data data/synthetic --out artifacts`) — verify no regressions on 10 synthetic canvases.
+- [x] Run `run_scan` on `sample_images/girl-with-a-pearl.png` — verify `920×1077` aspect ratio preserved, numbers eliminated from `outline.png`, and no giant background/forehead region merge leak.
+- [ ] Reach `>210` auto-labeled regions on `sample_images/girl-with-a-pearl.png` (open upstream dependency: Stage 2 currently confirms 151 tokens yielding 145 labeled regions; the earlier baseline was 138).
+- [ ] Keep end-to-end CPU scan runtime `< 10 s` for `sample_images/girl-with-a-pearl.png` (open upstream dependency: PaddleOCR model inference takes ~29 s of the ~34 s total; segmentation is ~0.3 s and assignment/clustering ~0.4 s).
+
+> Phase E verification note: `pytest` passes (115 passed, 1 skipped). All 10 `data/synthetic` canvases match 10/10 quads and 2000/2000 regions with a stub OCR, with mean token recall 0.995 (the E2 solid-blob exclusion is size-capped via `GLYPH_BLOB_SPECK_MAX_AREA` so thick frame-fused digits keep their review tokens; the uncapped rule had regressed recall to 0.967 by dropping real labels). On `girl-with-a-pearl.png`, native `920×1077` is preserved with 252 regions and largest region at 48.7% of the canvas; the two remaining open targets above depend on Stage 2 recall and PaddleOCR inference cost rather than Phase E assignment/clustering.

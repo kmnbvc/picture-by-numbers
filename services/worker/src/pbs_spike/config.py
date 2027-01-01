@@ -112,6 +112,13 @@ GLYPH_CANDIDATE_MIN_EXTENT = 0.12
 # legitimately be much taller than the floor allows.
 GLYPH_CANDIDATE_MIN_ASPECT = 0.1
 GLYPH_CANDIDATE_MAX_ASPECT = 8.0
+# Solid compact marks (filled squares/blobs, extent >= 0.78 at near-square
+# aspect) are only treated as frame specks below this ink area. Extent alone
+# cannot separate them from real labels: a filled disk sits at pi/4 ~= 0.785
+# while measured frame-fused digits on the M0 canvases reach 0.79-0.83, so
+# the speck exclusion must stay size-bound (those digits carry 341-843 px of
+# core ink; the regression-test speck has 42).
+GLYPH_BLOB_SPECK_MAX_AREA = 200
 
 # Spatial matching/deduplication thresholds between whole-image OCR detections
 # and parsed candidate tokens.

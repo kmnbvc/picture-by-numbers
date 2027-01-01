@@ -371,3 +371,80 @@ def test_parse_numbers_admits_minimum_width_stems_but_keeps_the_aspect_floor():
 
     parsed = parse_numbers(image, _StubOCR())
     assert [t.bbox for t in parsed.tokens] == [[100, 27, 101, 47]]
+
+
+def test_parse_numbers_keeps_unconfirmed_solid_border_mark_out_of_digits():
+    from pbs_spike.segment import segment
+
+    image = np.full((150, 150), 255, dtype=np.uint8)
+    cv2.rectangle(image, (0, 0), (149, 149), 200, 1)
+    # A solid compact mark fused to the outer frame; border clearing detaches
+    # it as a glyph-shaped candidate, but it has none of the stroke structure
+    # of a printed digit and must stay behind the OCR-confirmation gate.
+    image[0:12, 20:26] = 35
+
+    parsed = parse_numbers(image, _StubOCR())
+    assert not parsed.tokens
+
+    result = segment(image, parsed_numbers=parsed)
+    assert not np.any(result["digit_mask"][0:12, 20:26] > 0)
+    assert np.any(result["line_mask"][0:12, 20:26] > 0)
+
+
+def test_parse_numbers_keeps_thick_frame_fused_digit_as_review_token():
+    from pbs_spike.segment import segment
+
+    image = np.full((150, 150), 255, dtype=np.uint8)
+    cv2.rectangle(image, (0, 0), (149, 149), 200, 1)
+    # A thick-stroked label fused to the outer frame whose dark core is
+    # nearly solid. Real M0 canvases produce exactly this geometry (the
+    # frame-fused digits carry 341-843 px of core ink at extent 0.79-0.83),
+    # and extent alone cannot separate it from a filled disk (pi/4 ~= 0.785):
+    # only the speck-size cap keeps it on the isolated/review-token path.
+    image[0:27, 20:40] = 35
+    image[8:26, 26:30] = 255  # small counters keep the core digit-like
+
+    parsed = parse_numbers(image, _StubOCR())
+    assert len(parsed.tokens) == 1
+    token = parsed.tokens[0]
+    assert token.suggestion is None
+    assert token.neighbor_count == 1
+    assert not token.touches_outline
+    assert token.bbox == [20, 5, 40, 27]
+
+    result = segment(image, parsed_numbers=parsed)
+    assert np.any(result["digit_mask"][0:27, 20:40] > 0)
+    assert not np.any(result["line_mask"][5:27, 20:40] > 0)
+
+
+def test_parse_numbers_does_not_shrink_read_box_to_threshold_fragment():
+    class _ImageOCR:
+        name = "image-ocr"
+
+        def suggest_image(self, image):
+            return [
+                {
+                    "bbox": [38.0, 38.0, 62.0, 82.0],
+                    "poly": [[38, 38], [62, 38], [62, 82], [38, 82]],
+                    "text": "8",
+                    "value": 8,
+                    "score": 0.99,
+                }
+            ]
+
+        def suggest_boxes(self, image, boxes):
+            return [(None, 0.0)] * len(boxes)
+
+    image = np.full((140, 140), 255, dtype=np.uint8)
+    # One digit fragmented into two vertically separated dark components by
+    # thresholding; the whole-image read still covers the full glyph.
+    image[40:58, 40:60] = 45
+    image[62:80, 40:60] = 45
+
+    parsed = parse_numbers(image, _ImageOCR())
+
+    assert len(parsed.tokens) == 1
+    token = parsed.tokens[0]
+    assert token.suggestion == 8
+    assert token.label_source == "image_ocr"
+    assert token.bbox == [38, 38, 62, 82]

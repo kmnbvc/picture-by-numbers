@@ -1299,6 +1299,17 @@ def _segment_parsed(
     # the full canvas, i.e. the open gap currently merges areas the original
     # line kept apart. Later tokens' bridges may already have sealed a gap,
     # which the final-mask check dismisses automatically.
+    #
+    # Decision (Phase E): diagnostic-only gaps are not auto-bridged. They are
+    # pre-existing template breaks outside the label erase ROI (the erase
+    # window reaches only ERASE_BOX_PAD = 2 px past the token bbox, while the
+    # reference image's remaining zone endpoints dangle ~9-20 px, median
+    # ~16 px, from their labels — mostly beyond the 11 px knock-out admission
+    # reach of COMPLETION_KNOCKOUT_PAD + COMPLETION_ENDPOINT_DIST). Leak
+    # verification alone cannot tell a broken real border from an accidental
+    # bridge across a region: sealed individually, 49 of the 50 M0 synthetic
+    # suspect zones (stub OCR, 10 canvases) add a non-ground-truth interior
+    # region. Keep report-only diagnostics instead.
     suspect_zones: list[dict] = []
     suspect_positions: set[tuple[int, int]] = set()
     if pending_zones:
