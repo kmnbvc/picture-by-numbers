@@ -1,12 +1,11 @@
 """Tunable defaults for the M0 spike."""
 
-# Canonical rectified canvas (A4 aspect ratio, 0.707).
+# Canonical rectified canvas size for synthetic defaults and direct rectification.
 CANONICAL_W = 1131
 CANONICAL_H = 1600
 
-# A3 uses the same aspect ratio at a larger raster size. The scan runner picks
-# between the two from the detected quad's pixel width.
-CANONICAL_A3_W = 1600
+# The scan runner preserves aspect ratio and scales the long side to
+# CANONICAL_A3_H for high-resolution captures instead of the default height.
 CANONICAL_A3_H = 2262
 A3_MIN_QUAD_WIDTH = 2600
 

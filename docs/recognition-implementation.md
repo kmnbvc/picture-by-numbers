@@ -264,11 +264,11 @@ Refactor `segment(rectified, min_region_area=MIN_REGION_AREA, *, min_region_dim=
 - [x] Update `services/api/tests/{conftest,test_config}.py` and `services/worker/tests/{test_ocr,test_scan,test_pipeline}.py` to use injected `StubOCR` where fast unlabelled-token behavior is tested.
 
 ### Phase B — Aspect-Preserving & Non-Destructive Rectification
-- [ ] Update `scan.py:_canonical_size()` to preserve the detected quad's true aspect ratio (keeping native `(w, h)` when `quad` is already the full axis-aligned frame at reasonable resolution).
-- [ ] Keep explicit `size=(w, h)` override behavior intact in `rectify()` and `run_scan()` so `pipeline.py` synthetic ground-truth coordinates remain aligned.
-- [ ] Add identity no-warp fast-path in `rectify.py` when `quad` is the full image frame and `size == (w, h)`.
-- [ ] Replace unconditional `CLAHE` in `rectify.py:normalize_illumination()` with adaptive smooth background division (bypassing normalization completely on uniform-white flat digital templates like `girl-with-a-pearl.png`).
-- [ ] Add unit tests in `services/worker/tests/test_rectify.py` verifying aspect preservation and two-tone contrast preservation on flat digital templates, plus gradient flattening on uneven-lighting photos.
+- [x] Update `scan.py:_canonical_size()` to preserve the detected quad's true aspect ratio (keeping native `(w, h)` when `quad` is already the full axis-aligned frame at reasonable resolution).
+- [x] Keep explicit `size=(w, h)` override behavior intact in `rectify()` and `run_scan()` so `pipeline.py` synthetic ground-truth coordinates remain aligned.
+- [x] Add identity no-warp fast-path in `rectify.py` when `quad` is the full image frame and `size == (w, h)`.
+- [x] Replace unconditional `CLAHE` in `rectify.py:normalize_illumination()` with adaptive smooth background division (bypassing normalization completely on uniform-white flat digital templates like `girl-with-a-pearl.png`).
+- [x] Add unit tests in `services/worker/tests/test_rectify.py` verifying aspect preservation and two-tone contrast preservation on flat digital templates, plus gradient flattening on uneven-lighting photos.
 
 ### Phase C — Numbers-First Parsing (`parse_numbers`)
 - [ ] Implement `ParsedNumbers` and `parse_numbers(gray, ocr)` in `services/worker/src/pbs_spike/recognize.py`.

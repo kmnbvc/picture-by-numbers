@@ -192,21 +192,55 @@ def detect_canvas_quad(photo: np.ndarray, min_area_frac: float = 0.04) -> np.nda
     return None
 
 
+def _estimate_background(gray: np.ndarray) -> np.ndarray:
+    """Estimate the local paper brightness beneath dark ink strokes.
+
+    A wide morphological closing bridges over digits and line art, and a large
+    Gaussian blur removes the closing's blocky edges without pulling dark ink
+    into the background estimate.
+    """
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (29, 29))
+    closed = cv2.morphologyEx(gray, cv2.MORPH_CLOSE, kernel)
+    return cv2.GaussianBlur(closed.astype(np.float32), (0, 0), 25)
+
+
 def normalize_illumination(image: np.ndarray) -> np.ndarray:
-    """Flatten smooth lighting gradients with a LAB/L divide plus CLAHE."""
+    """Flatten smooth lighting gradients without crushing ink contrast.
+
+    Flat, bright-white digital templates are returned unchanged. Photo-like
+    images are divided by a smooth local background estimate; no CLAHE is
+    applied so faint borders and anti-aliased digit halos keep their original
+    contrast relationships.
+    """
+    gray = _gray(image)
+    high_bright = float(np.mean(gray >= 245))
     if image.ndim == 2:
-        gray = image.astype(np.float32)
-        bg = cv2.GaussianBlur(gray, (0, 0), 30)
-        norm = np.clip(gray / np.maximum(bg, 1) * 200, 0, 255).astype(np.uint8)
-        return cv2.createCLAHE(2.0, (8, 8)).apply(norm)
+        bg = _estimate_background(gray)
+        p5, p95 = np.percentile(bg, [5, 95])
+        if high_bright >= 0.70 and (p95 - p5) <= 12:
+            return image
+        return np.clip(
+            gray.astype(np.float32) / np.maximum(bg, 1.0) * 245.0, 0, 255
+        ).astype(np.uint8)
 
     lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
-    l, a, b = cv2.split(lab)
-    lf = l.astype(np.float32)
-    bg = cv2.GaussianBlur(lf, (0, 0), 30)
-    norm = np.clip(lf / np.maximum(bg, 1) * 200, 0, 255).astype(np.uint8)
-    lab[:, :, 0] = cv2.createCLAHE(2.0, (8, 8)).apply(norm)
+    l, _, _ = cv2.split(lab)
+    l_bg = _estimate_background(l)
+    p5, p95 = np.percentile(l_bg, [5, 95])
+    if high_bright >= 0.70 and (p95 - p5) <= 12:
+        return image
+    lab[:, :, 0] = np.clip(
+        l.astype(np.float32) / np.maximum(l_bg, 1.0) * 245.0, 0, 255
+    ).astype(np.uint8)
     return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+
+
+def _is_full_frame(quad: np.ndarray, width: int, height: int) -> bool:
+    frame = np.array(
+        [[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]],
+        dtype=np.float32,
+    )
+    return bool(np.allclose(quad, frame, atol=0.5, rtol=0.0))
 
 
 def rectify(
@@ -224,7 +258,13 @@ def rectify(
     w, h = size
     src = np.array([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]], dtype=np.float32)
     H = cv2.getPerspectiveTransform(quad, src)
-    warped = cv2.warpPerspective(photo, H, (w, h), borderValue=255)
+    photo_h, photo_w = photo.shape[:2]
+    if (w, h) == (photo_w, photo_h) and _is_full_frame(quad, photo_w, photo_h):
+        # Full-frame flat templates need no resampling: copying keeps 1-px
+        # borders and small glyphs crisp.
+        warped = photo.copy()
+    else:
+        warped = cv2.warpPerspective(photo, H, (w, h), borderValue=255)
     warped = normalize_illumination(warped)
 
     gray = _gray(warped)

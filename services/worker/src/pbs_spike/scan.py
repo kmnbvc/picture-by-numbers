@@ -17,7 +17,6 @@ from PIL import Image
 from .config import (
     A3_MIN_QUAD_WIDTH,
     CANONICAL_A3_H,
-    CANONICAL_A3_W,
     CANONICAL_H,
     CANONICAL_W,
     MAX_NUMBERS,
@@ -60,11 +59,48 @@ def _read_gray_image(path: Path) -> np.ndarray | None:
 
 
 def _canonical_size(quad: np.ndarray) -> tuple[int, int]:
-    """Pick A3 only for high-resolution captures of a large canvas."""
-    width = float(np.linalg.norm(quad[1] - quad[0]))
-    if width >= A3_MIN_QUAD_WIDTH:
-        return CANONICAL_A3_W, CANONICAL_A3_H
-    return CANONICAL_W, CANONICAL_H
+    """Pick an output size preserving the detected quad's true aspect ratio.
+
+    Full-frame axis-aligned templates at usable resolution keep their native
+    dimensions so rectification performs no resampling at all. Other quads are
+    scaled uniformly so their long side matches the canonical target height.
+    """
+    quad = np.asarray(quad, dtype=np.float32).reshape(4, 2)
+    tl, tr, br, bl = quad
+    top_w = float(np.linalg.norm(tr - tl))
+    bottom_w = float(np.linalg.norm(br - bl))
+    left_h = float(np.linalg.norm(bl - tl))
+    right_h = float(np.linalg.norm(br - tr))
+    quad_w = 0.5 * (top_w + bottom_w)
+    quad_h = 0.5 * (left_h + right_h)
+
+    native_w = int(round(float(quad[:, 0].max()))) + 1
+    native_h = int(round(float(quad[:, 1].max()))) + 1
+    frame = np.array(
+        [
+            [0, 0],
+            [native_w - 1, 0],
+            [native_w - 1, native_h - 1],
+            [0, native_h - 1],
+        ],
+        dtype=np.float32,
+    )
+    if (
+        np.allclose(quad, frame, atol=0.5, rtol=0.0)
+        and 900 <= max(native_w, native_h) <= 2400
+    ):
+        return native_w, native_h
+
+    if quad_w <= 0 or quad_h <= 0:
+        return CANONICAL_W, CANONICAL_H
+    long_side = max(quad_w, quad_h)
+    use_a3 = long_side >= 2600 or top_w >= A3_MIN_QUAD_WIDTH
+    target_long = CANONICAL_A3_H if use_a3 else CANONICAL_H
+    scale = target_long / long_side
+    short_side = min(quad_w, quad_h) * scale
+    if short_side < 320:
+        scale *= 320.0 / short_side
+    return max(1, int(round(quad_w * scale))), max(1, int(round(quad_h * scale)))
 
 
 def _write_crop(path: Path, crop: np.ndarray) -> None:
