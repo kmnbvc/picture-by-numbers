@@ -23,7 +23,11 @@ from .config import (
 )
 from .ocr import DigitOCR
 from .rectify import detect_canvas_quad, rectify
-from .recognize import parse_numbers, recognize
+from .recognize import (
+    needs_whole_image_fallback,
+    parse_numbers,
+    recognize,
+)
 from .segment import segment
 from .geometry import order_points
 
@@ -168,6 +172,26 @@ def run_scan(
         ocr=ocr,
         parsed_numbers=parsed,
     )
+    if (
+        getattr(ocr, "skip_whole_image_on_two_tone", False)
+        and needs_whole_image_fallback(parsed, segmentation, recognition)
+    ):
+        # Rare safety net: the two-tone fast path labeled <35% of ink-bearing
+        # regions, so the first pass is near-useless. The retry intentionally
+        # replaces the first result instead of merging (the retry runs the
+        # same heuristics plus whole-image detections); a best-of merge would
+        # add complexity for no practical benefit.
+        parsed = parse_numbers(
+            rect["image"], ocr, force_whole_image=True
+        )
+        segmentation = segment(rect["image"], parsed_numbers=parsed)
+        recognition = recognize(
+            rect["image"],
+            segmentation,
+            num_colors=num_colors,
+            ocr=ocr,
+            parsed_numbers=parsed,
+        )
 
     cv2.imwrite(str(out_dir / "rectified.png"), rect["image"])
 

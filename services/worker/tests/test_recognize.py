@@ -377,3 +377,394 @@ def test_legacy_recognize_single_token_handles_clustering_guard():
     assert len(result["tokens"]) == 1
     assert result["tokens"][0].shape_cluster == 0
     assert result["tokens"][0].cluster == -1
+
+
+def _probe(bbox, *, glyph_count=1, glyph_boxes=None):
+    from pbs_spike.recognize import Token
+
+    x0, y0, x1, y1 = bbox
+    return Token(
+        token_id=0,
+        bbox=list(bbox),
+        centroid=np.array(
+            [(x0 + x1) / 2.0, (y0 + y1) / 2.0], dtype=np.float32
+        ),
+        glyph_count=glyph_count,
+        glyph_boxes=[] if glyph_boxes is None else [list(b) for b in glyph_boxes],
+    )
+
+
+def test_merge_adjacent_probe_tokens_pairs_close_glyphs_and_respects_barrier():
+    from pbs_spike.recognize import _merge_adjacent_probe_tokens
+
+    tokens = [
+        _probe([10, 10, 16, 30]),
+        _probe([20, 10, 26, 30]),
+        _probe([100, 100, 106, 120]),
+    ]
+    merged = _merge_adjacent_probe_tokens(tokens, None)
+
+    assert len(merged) == 1
+    token = merged[0]
+    assert token.bbox == [10, 10, 26, 30]
+    assert token.glyph_count == 2
+    assert token.glyph_boxes == [[10, 10, 16, 30], [20, 10, 26, 30]]
+    assert np.allclose(token.centroid, [18.0, 20.0])
+
+    barrier = np.zeros((140, 140), dtype=bool)
+    barrier[10:31, 18] = True
+    assert _merge_adjacent_probe_tokens(tokens[:2], barrier) == []
+
+
+def test_merge_adjacent_probe_tokens_rejects_width_without_consuming_pair():
+    from pbs_spike.recognize import _merge_adjacent_probe_tokens
+
+    # Mixed heights make the phantom (A, B) pair sort before the valid (B, C)
+    # pair: A/B score 0.53 while B/C scores > 1.0. The width check rejects
+    # A/B (42 px > 2.6 * 10) before marking tokens used, so B/C still merges.
+    tokens = [
+        _probe([0, 0, 20, 10]),
+        _probe([22, 0, 42, 10]),
+        _probe([44, 0, 48, 6]),
+    ]
+
+    merged = _merge_adjacent_probe_tokens(tokens, None)
+
+    assert len(merged) == 1
+    assert merged[0].bbox == [22, 0, 48, 10]
+    assert merged[0].glyph_boxes == [[22, 0, 42, 10], [44, 0, 48, 6]]
+
+
+def test_merge_adjacent_probe_tokens_greedy_matching_uses_each_glyph_once():
+    from pbs_spike.recognize import _merge_adjacent_probe_tokens
+
+    tokens = [
+        _probe([0, 0, 5, 5]),
+        _probe([7, 0, 12, 5]),
+        _probe([14, 0, 19, 5]),
+    ]
+
+    merged = _merge_adjacent_probe_tokens(tokens, None)
+
+    assert len(merged) == 1
+    assert merged[0].bbox == [0, 0, 12, 5]
+
+
+def test_merge_adjacent_probe_tokens_requires_different_sources():
+    from pbs_spike.recognize import _merge_adjacent_probe_tokens
+
+    tokens = [_probe([10, 10, 16, 30]), _probe([20, 10, 26, 30])]
+    same_source = {id(tokens[0]): "core_ocr", id(tokens[1]): "core_ocr"}
+    assert _merge_adjacent_probe_tokens(tokens, None, same_source) == []
+
+    cross_source = {id(tokens[0]): "core_ocr", id(tokens[1]): "crop_ocr"}
+    merged = _merge_adjacent_probe_tokens(tokens, None, cross_source)
+    assert len(merged) == 1
+    assert merged[0].bbox == [10, 10, 26, 30]
+
+
+def test_dedupe_two_tone_topology_tokens_promotes_larger_containing_box():
+    from pbs_spike.recognize import _dedupe_two_tone_topology_tokens
+
+    core_small = _probe([20, 20, 30, 40])
+    core_keep = _probe([100, 20, 110, 40])
+    promoted = _probe(
+        [18, 18, 34, 42], glyph_count=2, glyph_boxes=[[18, 18, 34, 42]]
+    )
+    unrelated = _probe([60, 20, 70, 40])
+    duplicate_smaller = _probe([20, 20, 29, 38])
+    just_under_ratio = _probe([19, 19, 30, 41])  # 11x22 = 242 <= 1.3 * 200
+
+    source_b = [core_small, core_keep]
+    source_c = [promoted, unrelated, duplicate_smaller, just_under_ratio]
+
+    kept = _dedupe_two_tone_topology_tokens(source_b, source_c)
+
+    assert kept == [unrelated]
+    assert source_b[0] is promoted
+    assert source_b[1] is core_keep
+
+    ratio_b = [_probe([20, 20, 30, 40])]
+    assert _dedupe_two_tone_topology_tokens(ratio_b, [just_under_ratio]) == []
+    assert ratio_b[0] is not just_under_ratio
+
+
+def test_dedupe_two_tone_topology_tokens_rejects_promotion_without_glyph_count_and_multi_overlap():
+    from pbs_spike.recognize import _dedupe_two_tone_topology_tokens
+
+    core = _probe([20, 20, 30, 40], glyph_count=2)
+    bigger_single = _probe([18, 18, 34, 42], glyph_count=1)
+    source_b = [core]
+    assert _dedupe_two_tone_topology_tokens(source_b, [bigger_single]) == []
+    assert source_b[0] is core
+
+    b1 = _probe([10, 0, 20, 20])
+    b2 = _probe([18, 0, 28, 20])
+    spanning = _probe([8, 0, 30, 20])
+    assert _dedupe_two_tone_topology_tokens([b1, b2], [spanning]) == []
+    assert _dedupe_two_tone_topology_tokens([], [spanning]) == [spanning]
+
+
+def test_adopt_tight_probe_geometry_uses_ink_coverage_and_candidate_glyph_boxes():
+    from pbs_spike.recognize import _adopt_tight_probe_geometry
+
+    dark_core = np.zeros((100, 100), dtype=bool)
+    dark_core[20:40, 20:40] = True
+    source = _probe([10, 10, 70, 50])
+    source.glyph_boxes = [[10, 10, 70, 50]]
+    candidate = _probe(
+        [20, 20, 40, 40],
+        glyph_count=2,
+        glyph_boxes=[[20, 20, 30, 40], [30, 20, 40, 40]],
+    )
+
+    probes = _adopt_tight_probe_geometry([candidate], [source], dark_core)
+
+    assert probes == []
+    assert source.bbox == [20, 20, 40, 40]
+    assert source.glyph_boxes == [[20, 20, 30, 40], [30, 20, 40, 40]]
+    assert np.allclose(source.centroid, [30.0, 30.0])
+
+
+def test_adopt_tight_probe_geometry_rejects_low_ink_coverage_and_keeps_probe():
+    from pbs_spike.recognize import _adopt_tight_probe_geometry
+
+    dark_core = np.zeros((100, 100), dtype=bool)
+    dark_core[20:25, 20:21] = True  # 5 px in the candidate
+    dark_core[20:25, 40:41] = True  # 5 px outside => 50% coverage
+    source = _probe([10, 10, 70, 50])
+    source.glyph_boxes = [[10, 10, 70, 50]]
+    candidate = _probe([15, 15, 30, 35])
+
+    probes = _adopt_tight_probe_geometry([candidate], [source], dark_core)
+
+    assert probes == [candidate]
+    assert source.bbox == [10, 10, 70, 50]
+    assert source.glyph_boxes == [[10, 10, 70, 50]]
+
+
+def test_adopt_tight_probe_geometry_empty_candidate_glyph_boxes_use_tight_bbox():
+    from pbs_spike.recognize import _adopt_tight_probe_geometry
+
+    dark_core = np.zeros((80, 80), dtype=bool)
+    dark_core[20:30, 20:30] = True
+    source = _probe([10, 10, 60, 50])
+    source.glyph_boxes = [[10, 10, 60, 50]]
+    candidate = _probe([20, 20, 30, 30])
+
+    _adopt_tight_probe_geometry([candidate], [source], dark_core)
+
+    assert source.bbox == [20, 20, 30, 30]
+    assert source.glyph_boxes == [[20, 20, 30, 30]]
+
+
+def test_adopt_tight_probe_geometry_multiple_matches_is_order_independent():
+    from pbs_spike.recognize import _adopt_tight_probe_geometry
+
+    dark_core = np.zeros((100, 100), dtype=bool)
+    dark_core[20:30, 20:30] = True
+    small = _probe([15, 15, 35, 35], glyph_boxes=[[15, 15, 35, 35]])
+    large = _probe([10, 10, 45, 45], glyph_boxes=[[10, 10, 45, 45]])
+
+    for order in ([small, large], [large, small]):
+        source = _probe([0, 0, 80, 80])
+        source.glyph_boxes = [[0, 0, 80, 80]]
+        probes = _adopt_tight_probe_geometry(order, [source], dark_core)
+        assert probes == []
+        assert source.bbox == [10, 10, 45, 45]
+        assert source.glyph_boxes == [[10, 10, 45, 45]]
+
+
+def test_adopt_tight_probe_geometry_rejects_single_glyph_shrink_of_two_digit_detection():
+    from pbs_spike.recognize import _adopt_tight_probe_geometry
+
+    dark_core = np.zeros((80, 80), dtype=bool)
+    dark_core[18:42, 16:22] = True  # lighter/smaller left glyph
+    dark_core[18:42, 42:56] = True  # heavier right glyph: 336/480 = 70%
+    source = _probe(
+        [10, 10, 70, 50],
+        glyph_count=2,
+        glyph_boxes=[[15, 15, 25, 45], [40, 15, 58, 45]],
+    )
+    single = _probe(
+        [40, 15, 58, 45],
+        glyph_count=1,
+        glyph_boxes=[[40, 15, 58, 45]],
+    )
+
+    probes = _adopt_tight_probe_geometry([single], [source], dark_core)
+
+    assert probes == [single]
+    assert source.bbox == [10, 10, 70, 50]
+    assert source.glyph_boxes == [[15, 15, 25, 45], [40, 15, 58, 45]]
+
+
+def test_adopt_tight_probe_geometry_rejects_single_glyph_without_glyph_boxes():
+    from pbs_spike.recognize import _adopt_tight_probe_geometry
+
+    dark_core = np.zeros((80, 80), dtype=bool)
+    dark_core[18:42, 16:22] = True
+    dark_core[18:42, 42:56] = True
+    source = _probe([10, 10, 70, 50], glyph_count=2)
+    single = _probe([40, 15, 58, 45], glyph_count=1)
+    fused = _probe([15, 15, 65, 45], glyph_count=1)
+
+    probes = _adopt_tight_probe_geometry([single], [source], dark_core)
+    assert probes == [single]
+    assert source.bbox == [10, 10, 70, 50]
+
+    probes = _adopt_tight_probe_geometry([fused], [source], dark_core)
+    assert probes == []
+    assert source.bbox == [15, 15, 65, 45]
+
+
+def test_adopt_tight_probe_geometry_requires_source_width_for_incomplete_glyph_boxes():
+    from pbs_spike.recognize import _adopt_tight_probe_geometry
+
+    dark_core = np.zeros((80, 80), dtype=bool)
+    dark_core[18:42, 16:22] = True
+    dark_core[18:42, 42:56] = True
+    source = _probe(
+        [10, 10, 70, 50],
+        glyph_count=2,
+        glyph_boxes=[[40, 15, 58, 45]],
+    )
+    single = _probe([40, 15, 58, 45], glyph_count=1)
+    fused = _probe([15, 15, 65, 45], glyph_count=1)
+
+    probes = _adopt_tight_probe_geometry([single], [source], dark_core)
+    assert probes == [single]
+    assert source.bbox == [10, 10, 70, 50]
+
+    probes = _adopt_tight_probe_geometry([fused], [source], dark_core)
+    assert probes == []
+    assert source.bbox == [15, 15, 65, 45]
+
+
+def test_adopt_tight_probe_geometry_width_guard_handles_split_glyph_boxes():
+    from pbs_spike.recognize import _adopt_tight_probe_geometry
+
+    # One digit splits into two dark-core components while the second digit
+    # is absent from dark_core: component count matches the two-digit OCR
+    # count even though only one glyph is represented.
+    dark_core = np.zeros((80, 80), dtype=bool)
+    dark_core[15:27, 16:30] = True
+    dark_core[29:45, 16:30] = True
+    source = _probe(
+        [10, 10, 70, 50],
+        glyph_count=2,
+        glyph_boxes=[[16, 15, 30, 27], [16, 29, 30, 45]],
+    )
+    candidate = _probe(
+        [15, 14, 31, 46],
+        glyph_count=1,
+        glyph_boxes=[[15, 14, 31, 46]],
+    )
+
+    probes = _adopt_tight_probe_geometry([candidate], [source], dark_core)
+
+    assert probes == [candidate]
+    assert source.bbox == [10, 10, 70, 50]
+    assert source.glyph_boxes == [[16, 15, 30, 27], [16, 29, 30, 45]]
+
+
+def test_adopt_tight_probe_geometry_ignores_tiny_border_fragments_in_glyph_boxes():
+    from pbs_spike.recognize import _adopt_tight_probe_geometry
+
+    dark_core = np.zeros((80, 80), dtype=bool)
+    dark_core[18:42, 16:22] = True
+    dark_core[18:42, 42:56] = True
+    source = _probe(
+        [10, 10, 70, 50],
+        glyph_count=2,
+        glyph_boxes=[
+            [15, 15, 25, 45],
+            [40, 15, 58, 45],
+            [50, 46, 68, 48],
+        ],
+    )
+    candidate = _probe(
+        [14, 14, 59, 46],
+        glyph_count=2,
+        glyph_boxes=[[15, 15, 25, 45], [40, 15, 58, 45]],
+    )
+
+    probes = _adopt_tight_probe_geometry([candidate], [source], dark_core)
+
+    assert probes == []
+    assert source.bbox == [14, 14, 59, 46]
+
+
+def test_adopt_tight_probe_geometry_accepts_fused_candidate_spanning_glyph_jitter():
+    from pbs_spike.recognize import _adopt_tight_probe_geometry
+
+    dark_core = np.zeros((80, 80), dtype=bool)
+    dark_core[15:45, 15:30] = True
+    dark_core[15:45, 40:58] = True
+    source = _probe(
+        [10, 10, 70, 50],
+        glyph_count=2,
+        glyph_boxes=[[15, 15, 30, 45], [40, 15, 58, 45]],
+    )
+    fused = _probe(
+        [16, 16, 57, 44],
+        glyph_count=1,
+        glyph_boxes=[[16, 16, 57, 44]],
+    )
+
+    probes = _adopt_tight_probe_geometry([fused], [source], dark_core)
+
+    assert probes == []
+    assert source.bbox == [16, 16, 57, 44]
+    assert source.glyph_boxes == [[16, 16, 57, 44]]
+
+
+def test_adopt_tight_probe_geometry_ignores_single_glyph_when_full_span_is_covered():
+    from pbs_spike.recognize import _adopt_tight_probe_geometry
+
+    dark_core = np.zeros((80, 80), dtype=bool)
+    dark_core[18:42, 16:22] = True
+    dark_core[18:42, 42:56] = True
+    glyph_boxes = [[15, 15, 25, 45], [40, 15, 58, 45]]
+    full = _probe([10, 10, 70, 50], glyph_count=2, glyph_boxes=glyph_boxes)
+    single = _probe([40, 15, 58, 45], glyph_count=1, glyph_boxes=[[40, 15, 58, 45]])
+
+    for order in ([full, single], [single, full]):
+        source = _probe([10, 10, 70, 50], glyph_count=2, glyph_boxes=glyph_boxes)
+        probes = _adopt_tight_probe_geometry(order, [source], dark_core)
+        assert probes == [single]
+        assert source.bbox == [10, 10, 70, 50]
+        assert source.glyph_boxes == glyph_boxes
+
+
+def test_source_b_glyphs_filters_faint_border_ink_by_relative_darkness():
+    from pbs_spike.recognize import _dark_core_components, _source_b_glyphs
+
+    h, w = 80, 120
+    dark_core = np.zeros((h, w), dtype=bool)
+    dark_core[10:30, 10:20] = True
+    dark_core[10:30, 40:50] = True
+    dark_core[10:30, 70:80] = True
+    gray = np.full((h, w), 255, dtype=np.uint8)
+    gray[10:30, 10:20] = 45  # 0.176: genuine dark glyph
+    gray[10:30, 40:50] = 145  # 0.569: faintest admitted (<= 0.57 floor)
+    gray[10:30, 70:80] = 150  # 0.588: border-line fragment rejected
+
+    core = _dark_core_components(dark_core)
+    weak_labels = core[1].copy()
+    weak_stats = core[2].copy()
+    neighbor_counts = np.ones(len(weak_stats), dtype=int)
+
+    glyphs = _source_b_glyphs(
+        core,
+        weak_labels,
+        weak_stats,
+        neighbor_counts,
+        gray=gray,
+        background=255.0,
+    )
+
+    assert [glyph["bbox"] for glyph in glyphs] == [
+        [10, 10, 20, 30],
+        [40, 10, 50, 30],
+    ]

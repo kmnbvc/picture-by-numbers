@@ -881,6 +881,13 @@ def _match_endpoints(
     n = len(endpoints)
     if n < 2:
         return []
+    if n > COMPLETION_MAX_ENDPOINTS:
+        # The non-crossing matching search is exponential in the number of
+        # endpoints. Initial zone pairing already caps candidates at
+        # COMPLETION_MAX_ENDPOINTS; diagnostic-only suspect zones can expose
+        # many more dangling endpoints in dense line work, so leave those
+        # unpaired instead of stalling the scan.
+        return []
     min_cos = COMPLETION_MIN_COS
     min_dot = COMPLETION_MIN_DOT
     points = [ep["pos"] for ep in endpoints]

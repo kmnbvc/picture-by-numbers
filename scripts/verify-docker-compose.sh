@@ -221,10 +221,11 @@ ok "Caddy -> API /v1/palettes"
 
 log "Creating synthetic test image inside API container..."
 "${COMPOSE[@]}" exec -T api python - <<'PY'
-import cv2, numpy as np
-img = np.full((900, 700, 3), 245, dtype=np.uint8)
+from PIL import Image, ImageDraw
+img = Image.new('RGB', (700, 900), (245, 245, 245))
+draw = ImageDraw.Draw(img)
 # Outer canvas border
-cv2.rectangle(img, (50, 50), (650, 850), (20, 20, 20), 6)
+draw.rectangle([(50, 50), (650, 850)], outline=(20, 20, 20), width=6)
 # Distinct regions (simple paint-by-numbers-like areas)
 regions = [
     ((90, 100, 320, 320), (210, 210, 210)),
@@ -233,10 +234,9 @@ regions = [
     ((360, 360, 610, 560), (110, 110, 110)),
     ((90, 600, 610, 810), (170, 170, 170)),
 ]
-for (x1,y1,x2,y2), color in regions:
-    cv2.rectangle(img, (x1,y1), (x2,y2), color, -1)
-    cv2.rectangle(img, (x1,y1), (x2,y2), (30,30,30), 2)
-cv2.imwrite('/tmp/e2e-scan.png', img)
+for (x1, y1, x2, y2), color in regions:
+    draw.rectangle([(x1, y1), (x2, y2)], fill=color, outline=(30, 30, 30), width=2)
+img.save('/tmp/e2e-scan.png')
 print('ok')
 PY
 "${COMPOSE[@]}" cp api:/tmp/e2e-scan.png "$TEST_IMAGE" >/dev/null

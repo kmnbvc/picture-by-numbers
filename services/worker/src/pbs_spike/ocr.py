@@ -16,6 +16,10 @@ from .config import (
     OCR_CROP_DENSE_PAD,
     OCR_CROP_HEIGHT,
     OCR_CROP_PAD,
+    OCR_CROP_TINY_AREA,
+    OCR_CROP_TINY_CONFIDENCE_MARGIN,
+    OCR_CROP_TINY_MIN_CONFIDENCE,
+    OCR_CROP_TINY_PAD,
     OCR_CROP_WIDTH,
 )
 
@@ -91,6 +95,11 @@ class PaddleDigitOCR:
     """
 
     name = "paddleocr"
+    # The fused PaddleOCR pipeline is detector+recognizer; on two-tone
+    # templates the dark-core component path already finds every printed
+    # label, so paying for whole-image detection and recognition duplicates
+    # work and dominates scan latency.
+    skip_whole_image_on_two_tone = True
 
     def __init__(self, engine: str = "onnxruntime") -> None:
         from paddleocr import PaddleOCR
@@ -104,6 +113,7 @@ class PaddleDigitOCR:
             use_textline_orientation=False,
         )
         self._rec_model = None
+        self._det_model = None
 
     def _recognizer(self) -> Any:
         if self._rec_model is None:
@@ -112,6 +122,11 @@ class PaddleDigitOCR:
             # nothing once segmentation has proposed the boxes.
             self._rec_model = self._engine.paddlex_pipeline._pipeline.text_rec_model
         return self._rec_model
+
+    def _detector(self) -> Any:
+        if self._det_model is None:
+            self._det_model = self._engine.paddlex_pipeline._pipeline.text_det_model
+        return self._det_model
 
     @staticmethod
     def _prepare_crop(
@@ -195,6 +210,8 @@ class PaddleDigitOCR:
         )
         crops: list[np.ndarray] = []
         positions: list[int] = []
+        tiny_positions: list[int] = []
+        tiny_crops: list[np.ndarray] = []
         results: list[tuple[int | None, float]] = [(None, 0.0)] * len(boxes)
         for idx, bbox in enumerate(boxes):
             # Choose preprocessing per box: dense/tiny glyphs get tight padding
@@ -206,14 +223,52 @@ class PaddleDigitOCR:
             if crop is not None:
                 positions.append(idx)
                 crops.append(crop)
+                try:
+                    bw = max(0.0, float(bbox[2]) - float(bbox[0]))
+                    bh = max(0.0, float(bbox[3]) - float(bbox[1]))
+                except (IndexError, TypeError, ValueError):
+                    bw = bh = 0.0
+                if 0.0 < bw * bh <= OCR_CROP_TINY_AREA:
+                    alt = self._prepare_crop(
+                        gray, bbox, pad=OCR_CROP_TINY_PAD, dense=True
+                    )
+                    if alt is not None:
+                        tiny_positions.append(idx)
+                        tiny_crops.append(alt)
         if not crops:
             return results
         try:
             decoded = self._recognize_crops(crops)
+            if tiny_crops:
+                tiny_decoded = self._recognize_crops(tiny_crops)
+                tiny_by_idx = dict(zip(tiny_positions, tiny_decoded))
+                pos_to_slot = {pos: slot for slot, pos in enumerate(positions)}
+                for pos_idx, alt in tiny_by_idx.items():
+                    if alt is None:
+                        continue
+                    slot = pos_to_slot.get(pos_idx)
+                    if slot is None:
+                        continue
+                    alt_value, alt_conf = alt
+                    base_value, base_conf = decoded[slot]
+                    if (
+                        alt_value is not None
+                        and alt_value >= 10
+                        and alt_conf >= OCR_CROP_TINY_MIN_CONFIDENCE
+                        and (
+                            base_value is None
+                            or alt_conf
+                            > base_conf + OCR_CROP_TINY_CONFIDENCE_MARGIN
+                        )
+                    ):
+                        # Even a single-digit base read must clear the
+                        # confidence margin: the generous tiny crop can pull
+                        # in an adjacent label and hallucinate two digits.
+                        decoded[slot] = alt
         except Exception:  # pragma: no cover - backend/version fallback
             decoded = []
             for crop in crops:
-                detections = self._predict(
+                detections = self._predict_fused(
                     cv2.copyMakeBorder(
                         cv2.cvtColor(crop, cv2.COLOR_GRAY2BGR),
                         8,
@@ -235,6 +290,13 @@ class PaddleDigitOCR:
 
     @staticmethod
     def _parse(result: Any) -> list[dict]:
+        """Parse a fused PaddleOCR pipeline result payload.
+
+        Whole-image OCR normally runs detector + batched recognizer directly
+        in ``_predict``; this parser backs the independent fused-pipeline
+        fallback in ``_predict_fused`` when the direct recognizer contract
+        fails, and is also covered by payload-contract tests.
+        """
         if not result:
             return []
 
@@ -261,6 +323,77 @@ class PaddleDigitOCR:
         return detections
 
     def _predict(self, image: np.ndarray) -> list[dict]:
+        if image.ndim == 2:
+            gray = image
+            img = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+        elif image.shape[2] == 4:
+            img = cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
+            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        else:
+            img = image
+            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+
+        det_results = list(self._detector().predict(img))
+        if not det_results:
+            return []
+        payload = det_results[0].json.get("res", {})
+        polys = payload.get("dt_polys")
+        if polys is None or len(polys) == 0:
+            return []
+
+        crops: list[np.ndarray] = []
+        boxes: list[list[int]] = []
+        polygons: list[list[list[float]]] = []
+        for poly in polys:
+            try:
+                points = np.asarray(poly, dtype=np.float32).reshape(-1, 2)
+            except (TypeError, ValueError):
+                continue
+            if points.shape[0] < 4 or not np.all(np.isfinite(points)):
+                continue
+            x0, y0 = points.min(axis=0)
+            x1, y1 = points.max(axis=0)
+            if x1 - x0 < 1 or y1 - y0 < 1:
+                continue
+            bbox = [
+                int(round(float(x0))),
+                int(round(float(y0))),
+                int(round(float(x1))),
+                int(round(float(y1))),
+            ]
+            dense = self._is_dense_box(bbox)
+            pad = self._dense_pad(bbox) if dense else OCR_CROP_PAD
+            crop = self._prepare_crop(gray, bbox, pad=pad, dense=dense)
+            if crop is None:
+                continue
+            crops.append(crop)
+            boxes.append(bbox)
+            polygons.append(
+                [[float(px), float(py)] for px, py in points[:4]]
+            )
+        if not crops:
+            return []
+        try:
+            decoded = self._recognize_crops(crops)
+        except Exception:  # pragma: no cover - backend/version fallback
+            return self._predict_fused(image)
+        detections: list[dict] = []
+        for bbox, polygon, (value, score) in zip(boxes, polygons, decoded):
+            if value is None:
+                continue
+            detection = _detection(bbox, str(int(value)), score, poly=polygon)
+            if detection is not None:
+                detections.append(detection)
+        return detections
+
+    def _predict_fused(self, image: np.ndarray) -> list[dict]:
+        """Run the fused PaddleOCR pipeline as an independent fallback path.
+
+        Both whole-image ``_predict`` and ``suggest_boxes`` fall back here when
+        the shared manual recognizer contract (``_recognize_crops``) fails.
+        This path uses the engine's own detector+recognizer pipeline and
+        result parser.
+        """
         if image.ndim == 2:
             img = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
         elif image.shape[2] == 4:

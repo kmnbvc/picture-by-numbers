@@ -12,7 +12,11 @@ import numpy as np
 from .config import DEFAULT_COLORS
 from .ocr import DigitOCR
 from .rectify import detect_canvas_quad, rectify
-from .recognize import parse_numbers, recognize
+from .recognize import (
+    needs_whole_image_fallback,
+    parse_numbers,
+    recognize,
+)
 from .segment import segment
 
 
@@ -56,4 +60,23 @@ def run_sample(
         ocr=ocr,
         parsed_numbers=parsed,
     )
+    if (
+        getattr(ocr, "skip_whole_image_on_two_tone", False)
+        and needs_whole_image_fallback(parsed, segmentation, recognition)
+    ):
+        # The trigger means the first pass labeled <35% of ink-bearing regions
+        # (near-useless). Intentionally replace rather than merge with the
+        # first result: the retry repeats the same heuristics plus whole-image
+        # detections, so a best-of merge adds complexity for no benefit.
+        parsed = parse_numbers(
+            rect["image"], ocr, force_whole_image=True
+        )
+        segmentation = segment(rect["image"], parsed_numbers=parsed)
+        recognition = recognize(
+            rect["image"],
+            segmentation,
+            num_colors=num_colors,
+            ocr=ocr,
+            parsed_numbers=parsed,
+        )
     return {"gt": gt, "rectification": rect, "segmentation": segmentation, "recognition": recognition}

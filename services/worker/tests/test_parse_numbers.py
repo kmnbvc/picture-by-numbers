@@ -448,3 +448,174 @@ def test_parse_numbers_does_not_shrink_read_box_to_threshold_fragment():
     assert token.suggestion == 8
     assert token.label_source == "image_ocr"
     assert token.bbox == [38, 38, 62, 82]
+
+
+def test_parse_numbers_force_whole_image_bypasses_two_tone_skip():
+    class _SkippingStub(_StubOCR):
+        skip_whole_image_on_two_tone = True
+
+    image = _grid_image(two_tone=True)
+    ocr = _SkippingStub()
+
+    parse_numbers(image, ocr)
+    assert ocr.image_calls == 0
+
+    parse_numbers(image, ocr, force_whole_image=True)
+    assert ocr.image_calls == 1
+
+
+def _encode_region_raster(ids: np.ndarray) -> np.ndarray:
+    raster = np.zeros((*ids.shape, 3), dtype=np.uint8)
+    raster[:, :, 0] = (ids & 0xFF).astype(np.uint8)
+    raster[:, :, 1] = ((ids >> 8) & 0xFF).astype(np.uint8)
+    raster[:, :, 2] = ((ids >> 16) & 0xFF).astype(np.uint8)
+    return raster
+
+
+def test_needs_whole_image_fallback_checks_labeled_share_of_ink_regions():
+    from pbs_spike.recognize import Token, needs_whole_image_fallback
+
+    dark_core = np.zeros((60, 120), dtype=bool)
+    dark_core[5:15, 5:15] = True
+    dark_core[5:15, 45:55] = True
+    dark_core[5:15, 85:95] = True
+    ids = np.zeros((60, 120), dtype=np.int32)
+    ids[0:20, 0:20] = 1
+    ids[0:20, 40:60] = 2
+    ids[0:20, 80:100] = 3
+    regions = [
+        type("R", (), {"raster_id": 1, "bbox": [0, 0, 20, 20]})(),
+        type("R", (), {"raster_id": 2, "bbox": [40, 0, 60, 20]})(),
+        type("R", (), {"raster_id": 3, "bbox": [80, 0, 100, 20]})(),
+    ]
+    segmentation = {
+        "regions": regions,
+        "label_raster": _encode_region_raster(ids),
+    }
+
+    def token(raster_id, suggestion):
+        return Token(
+            token_id=0,
+            bbox=[0, 0, 1, 1],
+            centroid=np.zeros(2, dtype=np.float32),
+            raster_id=raster_id,
+            suggestion=suggestion,
+        )
+
+    parsed = ParsedNumbers(two_tone=True, dark_core_mask=dark_core)
+    assert needs_whole_image_fallback(parsed, segmentation, {"tokens": []})
+    assert needs_whole_image_fallback(
+        parsed,
+        segmentation,
+        {"tokens": [token(1, 23), token(2, None)]},
+    )
+    assert not needs_whole_image_fallback(
+        parsed,
+        segmentation,
+        {"tokens": [token(1, 23), token(2, 24)]},
+    )
+    assert not needs_whole_image_fallback(
+        ParsedNumbers(two_tone=False, dark_core_mask=dark_core),
+        segmentation,
+        {"tokens": []},
+    )
+    assert not needs_whole_image_fallback(
+        ParsedNumbers(two_tone=True, dark_core_mask=np.zeros_like(dark_core)),
+        segmentation,
+        {"tokens": []},
+    )
+
+
+def _glyph_entry(box):
+    x0, y0, x1, y1 = box
+    return {
+        "bbox": list(box),
+        "centroid": np.array(
+            [(x0 + x1) / 2.0, (y0 + y1) / 2.0], dtype=np.float32
+        ),
+        "area": (x1 - x0) * (y1 - y0),
+        "neighbor_count": 1,
+        "touches_outline": False,
+        "weak_label": 0,
+    }
+
+
+def test_parse_numbers_promoted_topology_token_keeps_crop_ocr_source(
+    monkeypatch,
+):
+    import pbs_spike.recognize as rec_mod
+
+    image = _grid_image(two_tone=True)
+    small = _glyph_entry([120, 20, 130, 40])
+    large = _glyph_entry([118, 18, 134, 42])
+    line_mask = np.zeros_like(image, dtype=np.uint8)
+    monkeypatch.setattr(rec_mod, "_source_b_glyphs", lambda *a, **k: [small])
+    monkeypatch.setattr(
+        rec_mod, "_source_c_glyphs", lambda *a, **k: ([large], line_mask)
+    )
+    ocr = _StubOCR(suggestions=(23, 0.95))
+
+    parsed = rec_mod.parse_numbers(image, ocr)
+
+    matches = [token for token in parsed.tokens if token.suggestion == 23]
+    assert len(matches) == 1
+    token = matches[0]
+    assert token.bbox == [118, 18, 134, 42]
+    assert token.label_source == "crop_ocr"
+
+
+def test_parse_numbers_probe_merge_uses_full_pairing_barrier(monkeypatch):
+    import pbs_spike.recognize as rec_mod
+
+    image = _grid_image(two_tone=True)
+    left = _glyph_entry([120, 30, 128, 50])
+    right = _glyph_entry([130, 30, 138, 50])
+    line_mask = np.zeros_like(image, dtype=np.uint8)
+    line_mask[30:50, 129] = 1
+    monkeypatch.setattr(rec_mod, "_source_b_glyphs", lambda *a, **k: [left])
+    monkeypatch.setattr(
+        rec_mod, "_source_c_glyphs", lambda *a, **k: ([right], line_mask)
+    )
+    ocr = _StubOCR()
+
+    rec_mod.parse_numbers(image, ocr)
+
+    # The synthetic source-C barrier is absent from border_mask; using the
+    # full pairing barrier (border_network) must still prevent the merge.
+    assert len(ocr.boxes) == 2
+    assert [box for box in ocr.boxes if box == [120, 30, 138, 50]] == []
+
+
+def test_needs_whole_image_fallback_ignores_ink_outside_region_raster_mask():
+    from pbs_spike.recognize import Token, needs_whole_image_fallback
+
+    dark_core = np.zeros((40, 40), dtype=bool)
+    dark_core[2:4, 2:4] = True  # ink inside region 1's raster mask only
+    ids = np.zeros((40, 40), dtype=np.int32)
+    ids[0:10, 0:10] = 1
+    ids[20:30, 20:30] = 2
+    ids[30:35, 30:35] = 3
+    # Regions 2 and 3 have bboxes that also cover region 1's ink pixels; only
+    # the raster mask should decide which regions are ink-bearing.
+    regions = [
+        type("R", (), {"raster_id": 1, "bbox": [0, 0, 10, 10]})(),
+        type("R", (), {"raster_id": 2, "bbox": [0, 0, 39, 39]})(),
+        type("R", (), {"raster_id": 3, "bbox": [0, 0, 39, 39]})(),
+    ]
+    segmentation = {
+        "regions": regions,
+        "label_raster": _encode_region_raster(ids),
+    }
+    token = Token(
+        token_id=0,
+        bbox=[0, 0, 1, 1],
+        centroid=np.zeros(2, dtype=np.float32),
+        raster_id=1,
+        suggestion=23,
+    )
+
+    assert not needs_whole_image_fallback(
+        ParsedNumbers(two_tone=True, dark_core_mask=dark_core),
+        segmentation,
+        {"tokens": [token]},
+    )

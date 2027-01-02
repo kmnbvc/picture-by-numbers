@@ -171,6 +171,244 @@ def test_paddle_suggest_boxes_preprocesses_each_box_by_height(monkeypatch):
     assert results == [(1, 0.9), (1, 0.9)]
 
 
+def test_paddle_suggest_boxes_tiny_fragment_second_pass_replaces_partial_read(
+    monkeypatch,
+):
+    from pbs_spike.config import OCR_CROP_TINY_PAD
+
+    ocr = PaddleDigitOCR.__new__(PaddleDigitOCR)
+    gray = np.full((80, 100), 255, dtype=np.uint8)
+    calls = []
+    original = PaddleDigitOCR._prepare_crop
+
+    def spy(image, bbox, *, pad=4, dense=False):
+        calls.append((list(bbox), pad, dense))
+        return original(image, bbox, pad=pad, dense=dense)
+
+    batches = []
+
+    def fake_recognize(crops):
+        batches.append(len(crops))
+        if len(batches) == 1:
+            return [(1, 0.85), (20, 0.80)]
+        return [(23, 0.92)]
+
+    monkeypatch.setattr(ocr, "_prepare_crop", spy)
+    monkeypatch.setattr(ocr, "_recognize_crops", fake_recognize)
+
+    results = ocr.suggest_boxes(
+        gray, [[10, 10, 13, 14], [10, 30, 30, 50]]
+    )
+
+    assert results == [(23, 0.92), (20, 0.80)]
+    assert batches == [2, 1]
+    assert calls == [
+        ([10, 10, 13, 14], 1, True),
+        ([10, 10, 13, 14], OCR_CROP_TINY_PAD, True),
+        ([10, 30, 30, 50], 4, False),
+    ]
+
+
+def test_paddle_suggest_boxes_tiny_second_pass_keeps_confident_single_digit(
+    monkeypatch,
+):
+    ocr = PaddleDigitOCR.__new__(PaddleDigitOCR)
+    gray = np.full((80, 80), 255, dtype=np.uint8)
+    batches = []
+
+    def fake_recognize(crops):
+        batches.append(len(crops))
+        if len(batches) == 1:
+            return [(7, 0.99)]
+        return [(73, 0.88)]
+
+    monkeypatch.setattr(ocr, "_recognize_crops", fake_recognize)
+
+    results = ocr.suggest_boxes(gray, [[10, 10, 13, 14]])
+
+    assert results == [(7, 0.99)]
+    assert batches == [1, 1]
+
+
+def test_paddle_suggest_boxes_tiny_second_pass_requires_margin_and_valid_value(
+    monkeypatch,
+):
+    ocr = PaddleDigitOCR.__new__(PaddleDigitOCR)
+    gray = np.full((80, 120), 255, dtype=np.uint8)
+    tiny_boxes = [
+        [10, 10, 13, 14],
+        [30, 10, 33, 14],
+        [50, 10, 53, 14],
+        [70, 10, 73, 14],
+    ]
+    batches = []
+
+    def fake_recognize(crops):
+        batches.append(len(crops))
+        if len(batches) == 1:
+            return [(23, 0.90)] * len(crops)
+        return [(24, 0.91), (24, 0.93), (5, 0.99), (24, 0.84)]
+
+    monkeypatch.setattr(ocr, "_recognize_crops", fake_recognize)
+
+    results = ocr.suggest_boxes(gray, tiny_boxes)
+
+    # 0.01 margin too small, +0.03 accepted, alt <10 rejected, alt <0.85 rejected.
+    assert results == [(23, 0.90), (24, 0.93), (23, 0.90), (23, 0.90)]
+    assert batches == [4, 4]
+
+
+def test_paddle_predict_uses_detector_polys_and_batched_recognizer(monkeypatch):
+    class _Detector:
+        def __init__(self, results):
+            self.results = results
+            self.images = []
+
+        def predict(self, image):
+            self.images.append(image)
+            return self.results
+
+    ocr = PaddleDigitOCR.__new__(PaddleDigitOCR)
+    polys = [
+        np.array([[10, 10], [20, 10], [20, 18], [10, 18]], dtype=np.float32),
+        np.array([[30, 25], [60, 25], [60, 45], [30, 45]], dtype=np.float32),
+        np.array([[5, 5], [5, 5], [5, 5], [5, 5]], dtype=np.float32),
+    ]
+    detector = _Detector([_FakeResult({"dt_polys": polys})])
+    monkeypatch.setattr(ocr, "_detector", lambda: detector)
+    prepare_calls = []
+
+    def spy_prepare(image, bbox, *, pad=4, dense=False):
+        prepare_calls.append((list(bbox), pad, dense))
+        return np.zeros((48, 8), dtype=np.uint8)
+
+    rec_calls = []
+
+    def fake_recognize(crops):
+        rec_calls.append(len(crops))
+        return [(23, 0.91), (None, 0.0)]
+
+    monkeypatch.setattr(ocr, "_prepare_crop", spy_prepare)
+    monkeypatch.setattr(ocr, "_recognize_crops", fake_recognize)
+
+    gray = np.full((60, 80), 255, dtype=np.uint8)
+    detections = ocr._predict(gray)
+
+    assert len(detector.images) == 1
+    assert detector.images[0].shape == (60, 80, 3)
+    assert prepare_calls == [
+        ([10, 10, 20, 18], 1, True),
+        ([30, 25, 60, 45], 4, False),
+    ]
+    assert rec_calls == [2]
+    assert detections == [
+        {
+            "bbox": [10.0, 10.0, 20.0, 18.0],
+            "poly": [[10.0, 10.0], [20.0, 10.0], [20.0, 18.0], [10.0, 18.0]],
+            "text": "23",
+            "value": 23,
+            "score": 0.91,
+        }
+    ]
+
+
+def test_paddle_predict_handles_missing_detector_payload(monkeypatch):
+    class _Detector:
+        def predict(self, image):
+            return [_FakeResult({})]
+
+    ocr = PaddleDigitOCR.__new__(PaddleDigitOCR)
+    monkeypatch.setattr(ocr, "_detector", lambda: _Detector())
+    gray = np.full((40, 40), 255, dtype=np.uint8)
+
+    assert ocr._predict(gray) == []
+
+
+def test_paddle_suggest_image_falls_back_to_fused_pipeline(monkeypatch):
+    class _Detector:
+        def predict(self, image):
+            return [
+                _FakeResult(
+                    {
+                        "dt_polys": [
+                            np.array(
+                                [[10, 10], [30, 10], [30, 30], [10, 30]],
+                                dtype=np.float32,
+                            )
+                        ]
+                    }
+                )
+            ]
+
+    class _FusedEngine:
+        def __init__(self):
+            self.images = []
+
+        def predict(self, image):
+            self.images.append(image)
+            return [
+                _FakeResult(
+                    {
+                        "rec_texts": ["18"],
+                        "rec_scores": [0.92],
+                        "rec_boxes": np.array([[10, 10, 30, 30]]),
+                    }
+                )
+            ]
+
+    ocr = PaddleDigitOCR.__new__(PaddleDigitOCR)
+    engine = _FusedEngine()
+    ocr._engine = engine
+    monkeypatch.setattr(ocr, "_detector", lambda: _Detector())
+
+    def fail_recognizer(crops):
+        raise RuntimeError("recognizer API mismatch")
+
+    monkeypatch.setattr(ocr, "_recognize_crops", fail_recognizer)
+    gray = np.full((60, 80), 255, dtype=np.uint8)
+
+    detections = ocr.suggest_image(gray)
+
+    assert len(engine.images) == 1
+    assert engine.images[0].shape == (60, 80, 3)
+    assert len(detections) == 1
+    assert detections[0]["value"] == 18
+    assert detections[0]["score"] == 0.92
+
+
+def test_paddle_suggest_boxes_falls_back_to_fused_pipeline(monkeypatch):
+    class _FusedEngine:
+        def __init__(self):
+            self.images = []
+
+        def predict(self, image):
+            self.images.append(image)
+            return [
+                _FakeResult(
+                    {
+                        "rec_texts": ["23"],
+                        "rec_scores": [0.91],
+                        "rec_boxes": np.array([[0, 0, 10, 10]]),
+                    }
+                )
+            ]
+
+    ocr = PaddleDigitOCR.__new__(PaddleDigitOCR)
+    engine = _FusedEngine()
+    ocr._engine = engine
+
+    def fail_recognizer(crops):
+        raise RuntimeError("recognizer API mismatch")
+
+    monkeypatch.setattr(ocr, "_recognize_crops", fail_recognizer)
+    gray = np.full((50, 60), 255, dtype=np.uint8)
+
+    results = ocr.suggest_boxes(gray, [[10, 10, 30, 30]])
+
+    assert results == [(23, 0.91)]
+    assert len(engine.images) == 1
+
+
 @pytest.mark.integration
 def test_paddle_real_engine_reads_digits_and_returns_poly():
     _skip_unless_real_ocr_ready()

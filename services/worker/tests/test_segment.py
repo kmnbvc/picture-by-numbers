@@ -717,3 +717,27 @@ def test_erase_merges_regions_rejects_candidate_that_bridges_outline():
     assert not _erase_merges_regions(
         line_bool, free_labels, significant, empty, xa, ya, xb, yb, h, w
     )
+
+
+def test_match_endpoints_bails_when_endpoint_count_exceeds_cap():
+    from pbs_spike.config import COMPLETION_MAX_ENDPOINTS
+    from pbs_spike.segment import _match_endpoints
+
+    def endpoint(x, y, tx, ty):
+        return {
+            "pos": np.array([x, y], dtype=np.float64),
+            "tangent": np.array([tx, ty], dtype=np.float64),
+        }
+
+    pairs = []
+    for y in (10, 80, 150):
+        pairs.append(endpoint(10, y, 1, 0))
+        pairs.append(endpoint(20, y, -1, 0))
+
+    assert len(pairs) == COMPLETION_MAX_ENDPOINTS
+    matched = _match_endpoints(pairs, scale=10.0)
+    assert {tuple(sorted(pair)) for pair in matched} == {(0, 1), (2, 3), (4, 5)}
+
+    over_cap = pairs + [endpoint(100, 200, 1, 0)]
+    assert len(over_cap) > COMPLETION_MAX_ENDPOINTS
+    assert _match_endpoints(over_cap, scale=10.0) == []

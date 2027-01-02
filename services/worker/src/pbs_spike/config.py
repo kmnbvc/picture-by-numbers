@@ -84,6 +84,15 @@ OCR_CROP_MIN_CONFIDENCE = 0.6
 OCR_CROP_DENSE_HEIGHT = 12
 OCR_CROP_DENSE_PAD = 1
 OCR_CROP_DENSE_MAX_PAD = 2
+# Tiny fragmented boxes (often one stroke of a faint multi-digit label) have
+# almost no surrounding context at the normal padding. Re-read them with a
+# generous white margin so the recognizer sees the full adjacent digits.
+OCR_CROP_TINY_AREA = 14
+OCR_CROP_TINY_PAD = 8
+OCR_CROP_TINY_MIN_CONFIDENCE = 0.85
+# Tiny-box re-reads replace the base read only when the alternative is
+# meaningfully more confident (or rescues a missing/partial single digit).
+OCR_CROP_TINY_CONFIDENCE_MARGIN = 0.02
 OCR_HINT_MIN_SCORE = 0.6
 
 # Numbers-first parsing (Stage 2). Ink pixels are separated into a permissive
@@ -96,6 +105,12 @@ TWO_TONE_DARK_CORE_FRAC = 0.615
 TWO_TONE_DARK_MAX_AREA = 600
 TWO_TONE_MIN_MESH_AREA = 500
 TWO_TONE_MAX_INK_RATIO = 0.25
+# Two-tone scans skip whole-image OCR for speed. If the resulting labeled
+# share of dark-ink-bearing regions falls below this ratio (e.g. a systematic
+# dark-core filter miss on a mixed-ink-darkness template), the pipeline
+# retries once with the whole-image detector as a safety net.
+TWO_TONE_FALLBACK_MIN_LABELED_RATIO = 0.35
+TWO_TONE_FALLBACK_MIN_INK_PIXELS = 3
 
 # Broad glyph bounds for multi-scale labels (real templates mix ~4 px eye
 # digits with ~26-80 px background labels). These intentionally avoid the old
@@ -107,6 +122,32 @@ GLYPH_CANDIDATE_MAX_H = 80
 GLYPH_CANDIDATE_MIN_W = 1
 GLYPH_CANDIDATE_MAX_W = 90
 GLYPH_CANDIDATE_MIN_EXTENT = 0.12
+# Minimum darkness of a glyph candidate's ink relative to the local paper
+# background. Border-line antialias fragments pass the permissive two-tone
+# dark-core mask at ~0.57-0.62 of background, while printed digits stay darker
+# (<= ~0.56 even for tiny faint labels).
+GLYPH_CANDIDATE_MIN_INK_BG_FRAC = 0.57
+# Cross-source probe tuning: adjacent single-glyph probes from different
+# extraction sources may merge into a label (rejecting merged boxes wider
+# than the aspect limit), a topology box only replaces a smaller dark-core
+# box when it is substantially larger and contains it, and a contained
+# candidate tightens a padded whole-image box only when it covers most of the
+# detection's dark glyph ink and spans its full glyph geometry.
+PROBE_TOKEN_MAX_MERGED_ASPECT = 2.6
+PROBE_TOKEN_PROMOTE_AREA_RATIO = 1.3
+PROBE_TOKEN_TIGHT_INK_COVERAGE = 0.6
+# A tight candidate must span every known glyph region of a detection; using
+# fractional overlap tolerates threshold-derived box jitter while still
+# rejecting a single-glyph candidate that would leave its sibling behind.
+PROBE_TOKEN_TIGHT_GLYPH_OVERLAP = 0.4
+# When a detection's glyph boxes are incomplete (e.g. two fused digits in one
+# component), a single-piece candidate may only tighten it if it still spans
+# most of the detection box's width.
+PROBE_TOKEN_TIGHT_MIN_WIDTH_RATIO = 0.55
+# Tiny horizontal border fragments can be captured inside a detection's
+# glyph_boxes; ignore boxes far shorter than the label's main glyph height
+# when checking whether a tight candidate spans the detection geometry.
+PROBE_TOKEN_GLYPH_BOX_MIN_HEIGHT_RATIO = 0.4
 # The aspect floor rejects elongated border-line fragments, but minimum-
 # width components (sparse ``1`` stems) are exempt from it: 1-px cores can
 # legitimately be much taller than the floor allows.
